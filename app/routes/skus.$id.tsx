@@ -1,10 +1,11 @@
 import type { LoaderFunctionArgs, ActionFunctionArgs } from "react-router";
+import type { InventoryState } from "@prisma/client";
 import { useLoaderData, useActionData, Link, Form, useNavigation } from "react-router";
 import { redirect } from "react-router";
 import { requireUser, createAuditLog } from "../utils/auth.server";
 import { Layout } from "../components/Layout";
 import prisma from "../db.server";
-import { calculateBuildEligibility } from "../utils/inventory.server";
+import { calculateBuildEligibility, logInventoryMovement } from "../utils/inventory.server";
 import { getUsedInProducts } from "../utils/bom.server";
 import { resolveProcessConfig } from "../utils/process";
 import { useState, useEffect, Fragment } from "react";
@@ -676,6 +677,24 @@ export const action = async ({ request, params }: ActionFunctionArgs) => {
           quantity,
         },
       });
+    }
+
+    // Mirror the correction into the ledger, so rebuilding a past day stays
+    // arithmetically honest (see inventory-history.server.ts).
+    const had = existingItem?.quantity ?? 0;
+    if (had !== quantity) {
+      await logInventoryMovement(
+        id!,
+        "ADJUSTED",
+        quantity,
+        undefined,
+        state as InventoryState,
+        undefined,
+        "SKU_DETAIL",
+        undefined,
+        `SKU detail: set ${state} to ${quantity} (was ${had})`,
+        user.id
+      );
     }
 
     await createAuditLog(user.id, "SET_INVENTORY", "InventoryItem", id!, {

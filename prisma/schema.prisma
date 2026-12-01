@@ -8,42 +8,42 @@ datasource db {
 }
 
 model User {
-  id                     String            @id @default(cuid())
-  email                  String            @unique
-  password               String
-  firstName              String
-  lastName               String
-  isActive               Boolean           @default(true)
-  createdAt              DateTime          @default(now())
-  updatedAt              DateTime          @updatedAt
-  role                   UserRole          @default(WORKER)
-  payRate                Float?
-  canLogTime             Boolean           @default(false)
+  id                      String                @id @default(cuid())
+  email                   String                @unique
+  password                String
+  firstName               String
+  lastName                String
+  isActive                Boolean               @default(true)
+  createdAt               DateTime              @default(now())
+  updatedAt               DateTime              @updatedAt
+  role                    UserRole              @default(WORKER)
+  payRate                 Float?
+  canLogTime              Boolean               @default(false)
   // Force this account onto the Worker Schedules grid even though its role is
   // Admin/Manager (e.g. an admin who still works scheduled shifts). Does not
   // change role or access.
-  showOnSchedule         Boolean           @default(false)
-  auditLogs              AuditLog[]
-  clockEvents            ClockEvent[]
-  purchaseOrdersApproved PurchaseOrder[]   @relation("POApprovedBy")
-  purchaseOrdersCreated  PurchaseOrder[]   @relation("POCreatedBy")
-  receivingCreated       ReceivingRecord[] @relation("CreatedBy")
-  receivingSignOffs      ReceivingRecord[] @relation("SignedOffBy")
-  transfers              Transfer[]
-  workOrders             WorkOrder[]
-  schedules              WorkerSchedule[]
-  assignedTasks          WorkerTask[]      @relation("AssignedTasks")
-  workerTasks            WorkerTask[]      @relation("WorkerTasks")
-  approvedEntries        WorkerTimeEntry[] @relation("ApprovedEntries")
-  timeEntries            WorkerTimeEntry[]
-  timeOffRequests        TimeOffRequest[]  @relation("TimeOffRequests")
-  approvedTimeOffRequests TimeOffRequest[] @relation("ApprovedTimeOffRequests")
-  forecastTemplates      ForecastTemplate[]
-  aiConversations        AiConversation[]
-  scheduleDaysOff        ScheduleDayOff[]
-  fulfillmentPlans       FulfillmentPlan[]
-  fulfillmentScenarios   FulfillmentScenario[]
-  fulfillmentSkuMaps     FulfillmentSkuMap[]
+  showOnSchedule          Boolean               @default(false)
+  auditLogs               AuditLog[]
+  clockEvents             ClockEvent[]
+  purchaseOrdersApproved  PurchaseOrder[]       @relation("POApprovedBy")
+  purchaseOrdersCreated   PurchaseOrder[]       @relation("POCreatedBy")
+  receivingCreated        ReceivingRecord[]     @relation("CreatedBy")
+  receivingSignOffs       ReceivingRecord[]     @relation("SignedOffBy")
+  transfers               Transfer[]
+  workOrders              WorkOrder[]
+  schedules               WorkerSchedule[]
+  assignedTasks           WorkerTask[]          @relation("AssignedTasks")
+  workerTasks             WorkerTask[]          @relation("WorkerTasks")
+  approvedEntries         WorkerTimeEntry[]     @relation("ApprovedEntries")
+  timeEntries             WorkerTimeEntry[]
+  timeOffRequests         TimeOffRequest[]      @relation("TimeOffRequests")
+  approvedTimeOffRequests TimeOffRequest[]      @relation("ApprovedTimeOffRequests")
+  forecastTemplates       ForecastTemplate[]
+  aiConversations         AiConversation[]
+  scheduleDaysOff         ScheduleDayOff[]
+  fulfillmentPlans        FulfillmentPlan[]
+  fulfillmentScenarios    FulfillmentScenario[]
+  fulfillmentSkuMaps      FulfillmentSkuMap[]
 
   @@map("users")
 }
@@ -76,33 +76,34 @@ model Notification {
 }
 
 model Sku {
-  id                  String            @id @default(cuid())
-  sku                 String            @unique
-  name                String
-  type                SkuType
-  description         String?
-  isActive            Boolean           @default(true)
-  createdAt           DateTime          @default(now())
-  updatedAt           DateTime          @updatedAt
-  category            String?
-  material            String?
-  upc                 String?
-  processOrder        Int?
-  grain               Int?
-  diameter            Float?
-  usedInBoms          BomComponent[]    @relation("ComponentSku")
-  bomComponents       BomComponent[]    @relation("ParentSku")
-  inventoryItems      InventoryItem[]
-  poItems             POItem[]
-  processTimes        ProcessTime[]
-  receivingRecords    ReceivingRecord[]
-  manufacturers       SkuManufacturer[]
-  timeEntryLines      TimeEntryLine[]   @relation("TimeEntryLineSku")
-  transferItems       TransferItem[]
-  workOrdersProducing WorkOrder[]       @relation("OutputSku")
-  workerTasks         WorkerTask[]      @relation("TaskSku")
+  id                    String                 @id @default(cuid())
+  sku                   String                 @unique
+  name                  String
+  type                  SkuType
+  description           String?
+  isActive              Boolean                @default(true)
+  createdAt             DateTime               @default(now())
+  updatedAt             DateTime               @updatedAt
+  category              String?
+  material              String?
+  upc                   String?
+  processOrder          Int?
+  grain                 Int?
+  diameter              Float?
+  usedInBoms            BomComponent[]         @relation("ComponentSku")
+  bomComponents         BomComponent[]         @relation("ParentSku")
+  inventoryItems        InventoryItem[]
+  poItems               POItem[]
+  processTimes          ProcessTime[]
+  receivingRecords      ReceivingRecord[]
+  manufacturers         SkuManufacturer[]
+  timeEntryLines        TimeEntryLine[]        @relation("TimeEntryLineSku")
+  transferItems         TransferItem[]
+  workOrdersProducing   WorkOrder[]            @relation("OutputSku")
+  workerTasks           WorkerTask[]           @relation("TaskSku")
   forecastTemplateItems ForecastTemplateItem[]
-  inventoryLogs       InventoryLog[]
+  inventoryLogs         InventoryLog[]
+  snapshots             InventorySnapshot[]
 
   @@map("skus")
 }
@@ -137,11 +138,11 @@ model InventoryItem {
 }
 
 model PurchaseOrder {
-  id               String          @id @default(cuid())
-  poNumber         String          @unique
+  id               String    @id @default(cuid())
+  poNumber         String    @unique
   vendorName       String
-  status           POStatus        @default(SUBMITTED)
-  submittedAt      DateTime        @default(now())
+  status           POStatus  @default(SUBMITTED)
+  submittedAt      DateTime  @default(now())
   estimatedArrival DateTime?
   receivedAt       DateTime?
   createdById      String
@@ -164,9 +165,9 @@ model PurchaseOrder {
   varianceNotes       String?
   hasVariance         Boolean  @default(false)
 
-  items       POItem[]
-  approvedBy  User?    @relation("POApprovedBy", fields: [approvedById], references: [id])
-  createdBy   User     @relation("POCreatedBy", fields: [createdById], references: [id])
+  items      POItem[]
+  approvedBy User?    @relation("POApprovedBy", fields: [approvedById], references: [id])
+  createdBy  User     @relation("POCreatedBy", fields: [createdById], references: [id])
 
   @@index([status])
   @@index([poNumber])
@@ -254,8 +255,8 @@ model Transfer {
   trackingNumber String?
   carrier        String?
   notes          String?
-  fulfilledFrom  DateTime?      // start of the fulfilled-orders range this transfer covers
-  fulfilledTo    DateTime?      // end of that range
+  fulfilledFrom  DateTime? // start of the fulfilled-orders range this transfer covers
+  fulfilledTo    DateTime? // end of that range
   items          TransferItem[]
   createdBy      User           @relation(fields: [createdById], references: [id])
 
@@ -278,8 +279,8 @@ model TransferItem {
 model WorkerSchedule {
   id           String       @id @default(cuid())
   userId       String
-  dayOfWeek    Int?         // 0=Sunday, 1=Monday, etc. (null for specific dates)
-  scheduleDate DateTime?    // Specific date for one-time schedules
+  dayOfWeek    Int? // 0=Sunday, 1=Monday, etc. (null for specific dates)
+  scheduleDate DateTime? // Specific date for one-time schedules
   scheduleType ScheduleType @default(RECURRING)
   startTime    String
   endTime      String
@@ -311,25 +312,25 @@ model ProcessConfig {
 }
 
 model ProcessTutorial {
-  id            String                  @id @default(cuid())
-  processName   String
-  title         String
-  description   String                  @db.Text
-  photoUrl      String?
-  isActive      Boolean                 @default(true)
-  createdAt     DateTime                @default(now())
-  updatedAt     DateTime                @updatedAt
-  skuTutorials  ProcessTutorialSku[]
+  id           String               @id @default(cuid())
+  processName  String
+  title        String
+  description  String               @db.Text
+  photoUrl     String?
+  isActive     Boolean              @default(true)
+  createdAt    DateTime             @default(now())
+  updatedAt    DateTime             @updatedAt
+  skuTutorials ProcessTutorialSku[]
 
   @@index([processName])
   @@map("process_tutorials")
 }
 
 model ProcessTutorialSku {
-  id                 String           @id @default(cuid())
-  processTutorialId  String
-  skuId              String
-  tutorial           ProcessTutorial  @relation(fields: [processTutorialId], references: [id], onDelete: Cascade)
+  id                String          @id @default(cuid())
+  processTutorialId String
+  skuId             String
+  tutorial          ProcessTutorial @relation(fields: [processTutorialId], references: [id], onDelete: Cascade)
 
   @@unique([processTutorialId, skuId])
   @@index([skuId])
@@ -337,13 +338,13 @@ model ProcessTutorialSku {
 }
 
 model Forecast {
-  id                  String   @id @default(cuid())
-  skuId               String
-  quantity            Int
-  currentInGallatin   Int      @default(0)
-  notes               String?
-  createdAt           DateTime @default(now())
-  updatedAt           DateTime @updatedAt
+  id                String   @id @default(cuid())
+  skuId             String
+  quantity          Int
+  currentInGallatin Int      @default(0)
+  notes             String?
+  createdAt         DateTime @default(now())
+  updatedAt         DateTime @updatedAt
 
   @@unique([skuId])
   @@index([skuId])
@@ -351,27 +352,27 @@ model Forecast {
 }
 
 model ForecastTemplate {
-  id          String   @id @default(cuid())
+  id          String                 @id @default(cuid())
   title       String
   description String?
   createdById String
-  createdBy   User     @relation(fields: [createdById], references: [id])
+  createdBy   User                   @relation(fields: [createdById], references: [id])
   items       ForecastTemplateItem[]
-  createdAt   DateTime @default(now())
-  updatedAt   DateTime @updatedAt
+  createdAt   DateTime               @default(now())
+  updatedAt   DateTime               @updatedAt
 
   @@index([createdById])
   @@map("forecast_templates")
 }
 
 model ForecastTemplateItem {
-  id                  String            @id @default(cuid())
-  templateId          String
-  template            ForecastTemplate  @relation(fields: [templateId], references: [id], onDelete: Cascade)
-  skuId               String
-  sku                 Sku               @relation(fields: [skuId], references: [id])
-  quantity            Int
-  currentInGallatin   Int               @default(0)
+  id                String           @id @default(cuid())
+  templateId        String
+  template          ForecastTemplate @relation(fields: [templateId], references: [id], onDelete: Cascade)
+  skuId             String
+  sku               Sku              @relation(fields: [skuId], references: [id])
+  quantity          Int
+  currentInGallatin Int              @default(0)
 
   @@index([templateId])
   @@index([skuId])
@@ -657,19 +658,19 @@ enum ScheduleType {
 }
 
 model TimeOffRequest {
-  id             String             @id @default(cuid())
-  userId         String
-  user           User               @relation("TimeOffRequests", fields: [userId], references: [id])
-  startDate      DateTime
-  endDate        DateTime
-  reason         String
-  status         TimeOffRequestStatus @default(PENDING)
-  approvedById   String?
-  approvedBy     User?              @relation("ApprovedTimeOffRequests", fields: [approvedById], references: [id])
-  approvedAt     DateTime?
+  id              String               @id @default(cuid())
+  userId          String
+  user            User                 @relation("TimeOffRequests", fields: [userId], references: [id])
+  startDate       DateTime
+  endDate         DateTime
+  reason          String
+  status          TimeOffRequestStatus @default(PENDING)
+  approvedById    String?
+  approvedBy      User?                @relation("ApprovedTimeOffRequests", fields: [approvedById], references: [id])
+  approvedAt      DateTime?
   rejectionReason String?
-  createdAt      DateTime           @default(now())
-  updatedAt      DateTime           @updatedAt
+  createdAt       DateTime             @default(now())
+  updatedAt       DateTime             @updatedAt
 
   @@index([userId])
   @@index([status])
@@ -683,19 +684,19 @@ enum TimeOffRequestStatus {
 }
 
 model InventoryLog {
-  id                String              @id @default(cuid())
-  skuId             String
-  sku               Sku                 @relation(fields: [skuId], references: [id], onDelete: Cascade)
-  action            InventoryLogAction
-  quantity          Int
-  fromState         InventoryState?
-  toState           InventoryState?
-  relatedResource   String?             // PO ID, Work Order ID, Transfer ID, Time Entry ID, etc.
-  relatedResourceType String?           // "PURCHASE_ORDER", "WORK_ORDER", "TRANSFER", "TIME_ENTRY", "DISPOSAL"
-  processName       String?             // Process that triggered the change (e.g., "TIPPING", "BLADING")
-  notes             String?
-  performedById     String?             // User who triggered the action
-  createdAt         DateTime            @default(now())
+  id                  String             @id @default(cuid())
+  skuId               String
+  sku                 Sku                @relation(fields: [skuId], references: [id], onDelete: Cascade)
+  action              InventoryLogAction
+  quantity            Int
+  fromState           InventoryState?
+  toState             InventoryState?
+  relatedResource     String? // PO ID, Work Order ID, Transfer ID, Time Entry ID, etc.
+  relatedResourceType String? // "PURCHASE_ORDER", "WORK_ORDER", "TRANSFER", "TIME_ENTRY", "DISPOSAL"
+  processName         String? // Process that triggered the change (e.g., "TIPPING", "BLADING")
+  notes               String?
+  performedById       String? // User who triggered the action
+  createdAt           DateTime           @default(now())
 
   @@index([skuId, createdAt])
   @@index([action])
@@ -704,13 +705,13 @@ model InventoryLog {
 }
 
 enum InventoryLogAction {
-  RECEIVED          // From purchase order
-  CONSUMED          // Used in production process
-  PRODUCED          // Created from production process
-  TRANSFERRED_OUT   // Transferred to another location
-  TRANSFERRED_IN    // Received from transfer
-  ADJUSTED          // Manual adjustment
-  DISPOSED          // Damaged/discarded items
+  RECEIVED // From purchase order
+  CONSUMED // Used in production process
+  PRODUCED // Created from production process
+  TRANSFERRED_OUT // Transferred to another location
+  TRANSFERRED_IN // Received from transfer
+  ADJUSTED // Manual adjustment
+  DISPOSED // Damaged/discarded items
 }
 
 // Idempotency ledger: every Utah fulfillment line ever deducted from inventory,
@@ -721,13 +722,13 @@ model FulfillmentDeduction {
   id            String   @id @default(cuid())
   store         String
   fulfillmentId String
-  sku           String   // the Shopify SKU as fulfilled
-  skuId         String?  // matched system COMPLETED SKU (null if unmatched)
+  sku           String // the Shopify SKU as fulfilled
+  skuId         String? // matched system COMPLETED SKU (null if unmatched)
   quantity      Int
   orderName     String
   fulfilledAt   DateTime
-  status        String   // "DEDUCTED" | "UNMATCHED"
-  transferId    String?  // the auto Transfer this deduction was recorded on
+  status        String // "DEDUCTED" | "UNMATCHED"
+  transferId    String? // the auto Transfer this deduction was recorded on
   createdAt     DateTime @default(now())
 
   @@unique([store, fulfillmentId, sku])
@@ -750,8 +751,8 @@ model FulfillmentSync {
 // system COMPLETED SKU, so format variants like "PT 3packs" auto-match on future
 // syncs after a one-time confirmation.
 model SkuAlias {
-  id    String  @id @default(cuid())
-  alias String  @unique
+  id          String   @id @default(cuid())
+  alias       String   @unique
   // Exact rows point at one inventory SKU (skuId). Pattern rows (isPattern=true)
   // are rewrite rules: `alias` is a wildcard "from" pattern (e.g. "TR-*") and
   // `replacement` is the "to" template (e.g. "TRUMP-*"); the backorder resolver
@@ -759,7 +760,7 @@ model SkuAlias {
   // exact rows carry a skuId, so consumers other than the backorder resolver
   // (which read skuId) filter to isPattern=false.
   skuId       String?
-  isPattern   Boolean @default(false)
+  isPattern   Boolean  @default(false)
   replacement String?
   createdAt   DateTime @default(now())
 
@@ -825,9 +826,9 @@ model AiMessage {
   id             String         @id @default(cuid())
   conversationId String
   conversation   AiConversation @relation(fields: [conversationId], references: [id], onDelete: Cascade)
-  role           String         // "user" | "assistant"
+  role           String // "user" | "assistant"
   content        String
-  tools          Json?          // [{ name, summary, ms, ok }] for assistant turns
+  tools          Json? // [{ name, summary, ms, ok }] for assistant turns
   error          String?
   createdAt      DateTime       @default(now())
 
@@ -869,38 +870,38 @@ model ScheduleDayOff {
 // ============================================================
 
 model FulfillmentPlan {
-  id          String   @id @default(cuid())
-  name        String
-  location    String   @default("GALLATIN") // GALLATIN | UTAH — which stock it draws on
-  storeFilter String   @default("all")      // all | beast | archery
-  noteTemplate String  @default("{plan}: ship {items} from {location}")
-  rules       Json     // [{ id, match, matchType, mode, qty }]
-  status      String   @default("DRAFT")    // DRAFT | ACTIVE | ARCHIVED
-  createdById String
-  createdBy   User     @relation(fields: [createdById], references: [id])
-  createdAt   DateTime @default(now())
-  updatedAt   DateTime @updatedAt
-  actions     FulfillmentPlanAction[]
+  id           String                  @id @default(cuid())
+  name         String
+  location     String                  @default("GALLATIN") // GALLATIN | UTAH — which stock it draws on
+  storeFilter  String                  @default("all") // all | beast | archery
+  noteTemplate String                  @default("{plan}: ship {items} from {location}")
+  rules        Json // [{ id, match, matchType, mode, qty }]
+  status       String                  @default("DRAFT") // DRAFT | ACTIVE | ARCHIVED
+  createdById  String
+  createdBy    User                    @relation(fields: [createdById], references: [id])
+  createdAt    DateTime                @default(now())
+  updatedAt    DateTime                @updatedAt
+  actions      FulfillmentPlanAction[]
 
   @@index([status, updatedAt])
   @@map("fulfillment_plans")
 }
 
 model FulfillmentPlanAction {
-  id         String   @id @default(cuid())
+  id         String          @id @default(cuid())
   planId     String
   plan       FulfillmentPlan @relation(fields: [planId], references: [id], onDelete: Cascade)
-  store      String   // beast | archery
-  orderId    String   // Shopify order gid
+  store      String // beast | archery
+  orderId    String // Shopify order gid
   orderName  String
-  location   String   // GALLATIN | UTAH
-  lines      Json     // [{ sku, title, qty }]
-  units      Int      @default(0)
+  location   String // GALLATIN | UTAH
+  lines      Json // [{ sku, title, qty }]
+  units      Int             @default(0)
   note       String
-  status     String   @default("PLANNED") // PLANNED | EXPORTED | DONE | CANCELLED
+  status     String          @default("PLANNED") // PLANNED | EXPORTED | DONE | CANCELLED
   exportedAt DateTime?
-  createdAt  DateTime @default(now())
-  updatedAt  DateTime @updatedAt
+  createdAt  DateTime        @default(now())
+  updatedAt  DateTime        @updatedAt
 
   @@unique([planId, store, orderId])
   @@index([orderId])
@@ -918,7 +919,7 @@ model FulfillmentScenario {
   location          String   @default("GALLATIN") // GALLATIN | UTAH | EITHER
   storeFilter       String   @default("all")
   priorityCustomers String   @default("")
-  strategies        Json     // StrategyKind[]
+  strategies        Json // StrategyKind[]
   notes             String?
   createdById       String
   createdBy         User     @relation(fields: [createdById], references: [id])
@@ -936,13 +937,45 @@ model FulfillmentScenario {
 //
 // Every row is entered by hand. Nothing is inferred: a Shopify SKU with no row
 // is still counted as demand, it just has no Utah stock to check against.
+// One row per SKU per calendar day (Mountain Time): what the forecasting tab
+// showed that day. The tab itself is built entirely from live sources, so
+// without this table a past date cannot be looked up at all, only estimated by
+// rewinding inventory_logs.
+//
+// The three integration-fed columns are nullable on purpose: null means "we
+// never got a number that day" (ShipHero down, Shopify timed out), which is a
+// different fact from a real zero. A later capture on the same day fills a null
+// in but never overwrites a number that was already recorded.
+model InventorySnapshot {
+  id                String   @id @default(cuid())
+  day               DateTime @db.Date
+  skuId             String
+  sku               Sku      @relation(fields: [skuId], references: [id], onDelete: Cascade)
+  currentCompleted  Int
+  currentInGallatin Int?
+  unfulfilledQty    Int?
+  programmedQty     Int?
+  capturedAt        DateTime @default(now())
+  updatedAt         DateTime @updatedAt
+
+  @@unique([day, skuId])
+  @@index([day])
+  @@map("inventory_snapshots")
+}
+
 model FulfillmentSkuMap {
   id           String   @id @default(cuid())
-  /** The SKU exactly as Shopify sends it. */
+  /**
+   * The SKU exactly as Shopify sends it.
+   */
   shopifySku   String   @unique
-  /** The inventory SKU it means, when it maps to something we make. */
+  /**
+   * The inventory SKU it means, when it maps to something we make.
+   */
   inventorySku String?
-  /** True to drop it from the numbers entirely (digital goods, services). */
+  /**
+   * True to drop it from the numbers entirely (digital goods, services).
+   */
   ignore       Boolean  @default(false)
   note         String?
   createdById  String?

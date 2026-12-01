@@ -1,6 +1,8 @@
 import type { LoaderFunctionArgs, ActionFunctionArgs } from "react-router";
 import { useLoaderData, Link, useSearchParams, useFetcher } from "react-router";
+import type { InventoryState } from "@prisma/client";
 import { requireUser, createAuditLog } from "../utils/auth.server";
+import { logInventoryMovement } from "../utils/inventory.server";
 import { Layout } from "../components/Layout";
 import prisma from "../db.server";
 import { useState, useEffect } from "react";
@@ -352,6 +354,25 @@ export const action = async ({ request }: ActionFunctionArgs) => {
     // consumes components only via the QC-approval engine (applyProduction).
     // The old recursive auto-deduct here double-counted against it — see
     // PRODUCTION-PROCESS.md §1. To seed/audit counts, use Import Counts.
+
+    // Record the correction in the ledger. Without this the quantity changes
+    // with nothing to explain it, and any later rebuild of a past day (see
+    // inventory-history.server.ts) drifts by exactly this much.
+    if (quantityChange !== 0) {
+      await logInventoryMovement(
+        skuId,
+        "ADJUSTED",
+        newQuantity,
+        undefined,
+        state as InventoryState,
+        undefined,
+        "INVENTORY_GRID",
+        undefined,
+        `Inventory grid: set ${state} to ${newQuantity} (was ${oldQuantity})`,
+        user.id
+      );
+    }
+
     return { success: true, message: `Updated to ${newQuantity}` };
   }
 
@@ -388,12 +409,49 @@ export const action = async ({ request }: ActionFunctionArgs) => {
 
       // Grid batch edits are manual count corrections only — no BOM deduction
       // (production moves inventory via the QC-approval engine). See above.
+      if (quantityChange !== 0) {
+        await logInventoryMovement(
+          skuId,
+          "ADJUSTED",
+          quantity,
+          undefined,
+          state as InventoryState,
+          undefined,
+          "INVENTORY_GRID",
+          undefined,
+          `Inventory grid: set ${state} to ${quantity} (was ${oldQuantity})`,
+          user.id
+        );
+      }
     }
 
     return { success: true, message: `Batch updated ${updates.length} items` };
   }
 
   if (intent === "reset-all") {
+    // Log what is about to disappear, one row per SKU and state, so the reset
+    // is visible in the ledger rather than an unexplained cliff.
+    const before = await prisma.inventoryItem.groupBy({
+      by: ["skuId", "state"],
+      _sum: { quantity: true },
+    });
+    for (const row of before) {
+      const had = row._sum.quantity ?? 0;
+      if (had === 0) continue;
+      await logInventoryMovement(
+        row.skuId,
+        "ADJUSTED",
+        0,
+        undefined,
+        row.state,
+        undefined,
+        "INVENTORY_GRID",
+        undefined,
+        `Reset all inventory: set ${row.state} to 0 (was ${had})`,
+        user.id
+      );
+    }
+
     // Delete all inventory items (sets everything to 0)
     const deleteResult = await prisma.inventoryItem.deleteMany({});
 

@@ -3,6 +3,13 @@ import { useLoaderData, useActionData, Form, Link, useNavigation, useFetcher, us
 import React, { useState, Suspense } from "react";
 import { requireUser, createAuditLog } from "../utils/auth.server";
 import { Layout } from "../components/Layout";
+import {
+  captureDailySnapshotIfDue,
+  isYmd,
+  loadHistory,
+  mtToday,
+} from "../utils/inventory-history.server";
+import type { HistoryResult } from "../utils/inventory-history.server";
 import prisma from "../db.server";
 import {
   getUnfulfilledLineItems,
@@ -111,11 +118,21 @@ export const loader = async ({ request }: LoaderFunctionArgs) => {
   // page shell + "Syncing" pill instantly instead of freezing for minutes while
   // Shopify/ShipHero are queried. The data streams in when ready; with the
   // clients' stale-while-revalidate caches, a warm cache resolves near-instantly.
+  // "As of" a past day. None of the three integrations can answer for a past
+  // date, so this path skips them entirely and reads the recorded snapshot, or
+  // rebuilds Current Completed from the ledger when the day predates snapshots.
+  const today = mtToday();
+  const asOfParam = url.searchParams.get("asOf") || "";
+  const asOf = isYmd(asOfParam) && asOfParam < today ? asOfParam : null;
+  if (asOf) {
+    return { user, today, live: null, history: await loadHistory(asOf) };
+  }
+
   const live = buildForecastData({ tab, basis, laborStart, laborEnd }).catch((err) => {
     console.error("[forecasting] buildForecastData failed:", err);
     throw err;
   });
-  return { user, live };
+  return { user, today, live, history: null };
 };
 
 async function buildForecastData({
@@ -415,6 +432,27 @@ async function buildForecastData({
       buildTimeHours,
     });
   }
+
+  // Write today's numbers down before handing them to the page. This tab is
+  // the only place the four figures are ever assembled, so if it does not
+  // record them nothing does, and a past date can then only be estimated.
+  // A column is stored as null rather than 0 when its integration did not
+  // answer, so an outage is never mistaken later for a genuine zero.
+  const gallatinOk = !shopifyError && gallatinInventory !== null;
+  const unfulfilledOk = !unfulfilledError && unfulfilledItems !== null;
+  const programmedOk = !programmedError && programmedOrders !== null;
+  await captureDailySnapshotIfDue(
+    forecastData.map((row) => ({
+      skuId: row.skuId,
+      currentCompleted: row.currentCompleted,
+      currentInGallatin: gallatinOk
+        ? Math.max(0, gallatinQtyByNormSku.get(normSku(row.sku)) ?? 0)
+        : null,
+      unfulfilledQty: unfulfilledOk ? row.unfulfilledQty : null,
+      programmedQty: programmedOk ? row.programmedQty : null,
+    })),
+    gallatinOk && unfulfilledOk && programmedOk
+  );
 
   // Calculate total labor requirements
   const totalProcessRequirements: Record<string, { units: number; seconds: number; hours: number }> = {};
@@ -1014,13 +1052,156 @@ type ForecastUser = Awaited<ReturnType<typeof requireUser>>;
 // on every navigation, then streams in the heavy data. Keeps tab clicks snappy
 // instead of blocking the whole page while Shopify/ShipHero are queried.
 export default function Forecasting() {
-  const { user, live } = useLoaderData<typeof loader>();
+  const { user, live, history, today } = useLoaderData<typeof loader>();
+  if (history) {
+    return <HistoryView user={user} history={history as HistoryResult} today={today} />;
+  }
   return (
     <Suspense fallback={<ForecastLoading user={user} />}>
       <Await resolve={live} errorElement={<ForecastLoadError user={user} />}>
-        {(data) => <ForecastView user={user} data={data as ForecastLiveData} />}
+        {(data) => <ForecastView user={user} data={data as ForecastLiveData} today={today} />}
       </Await>
     </Suspense>
+  );
+}
+
+/**
+ * Date control for reading a past day. Submits as a plain GET so the chosen
+ * date lives in the URL and can be bookmarked or shared.
+ */
+function AsOfPicker({ asOf, today }: { asOf: string; today: string }) {
+  return (
+    <div className="card mb-4">
+      <div className="card-body">
+        <Form method="get" className="flex items-end gap-3 flex-wrap">
+          <div className="form-group mb-0">
+            <label className="form-label">As of</label>
+            <input
+              type="date"
+              name="asOf"
+              max={today}
+              defaultValue={asOf}
+              className="form-input"
+            />
+          </div>
+          <button type="submit" className="btn btn-secondary">
+            View that day
+          </button>
+          {asOf && (
+            <Link to="/forecasting" className="btn btn-secondary">
+              Back to today
+            </Link>
+          )}
+          <span className="text-xs text-gray-500 ml-2">
+            Shows where each number stood at the end of the day you pick.
+          </span>
+        </Form>
+      </div>
+    </div>
+  );
+}
+
+/** A figure that was never recorded reads as a dash, never as zero. */
+function HistoryCell({ value }: { value: number | null }) {
+  if (value === null) {
+    return <span className="text-gray-300" title="Not recorded that day">&mdash;</span>;
+  }
+  return <>{value.toLocaleString()}</>;
+}
+
+function HistoryView({
+  user,
+  history,
+  today,
+}: {
+  user: ForecastUser;
+  history: HistoryResult;
+  today: string;
+}) {
+  const captured = history.capturedAt ? new Date(history.capturedAt) : null;
+  const withStock = history.rows.filter(
+    (r) =>
+      r.currentCompleted > 0 ||
+      (r.currentInGallatin ?? 0) > 0 ||
+      (r.unfulfilledQty ?? 0) > 0 ||
+      (r.programmedQty ?? 0) > 0
+  );
+
+  return (
+    <Layout user={user}>
+      <div className="page-header">
+        <h1 className="page-title">Forecasting &amp; Capacity</h1>
+        <p className="page-subtitle">
+          Looking back at {history.day}
+        </p>
+      </div>
+
+      <AsOfPicker asOf={history.day} today={today} />
+
+      <div
+        className={`alert ${history.source === "snapshot" ? "alert-info" : "alert-warning"} mb-4 text-sm`}
+      >
+        <strong>
+          {history.source === "snapshot" ? "Recorded that day" : "Rebuilt from the ledger"}
+        </strong>
+        {captured && ` · first captured ${captured.toLocaleString()}`}
+        {history.notes.length > 0 && (
+          <ul className="mt-2 list-disc list-inside space-y-1">
+            {history.notes.map((note) => (
+              <li key={note}>{note}</li>
+            ))}
+          </ul>
+        )}
+      </div>
+
+      <div className="card">
+        <div className="card-header flex items-center justify-between gap-3 flex-wrap">
+          <h2 className="card-title">Completed SKUs on {history.day}</h2>
+          <span className="text-xs text-gray-500">
+            {withStock.length} of {history.rows.length} SKUs had a number
+          </span>
+        </div>
+        <div className="card-body overflow-x-auto">
+          <table className="data-table">
+            <thead>
+              <tr>
+                <th>SKU</th>
+                <th>Product name</th>
+                <th className="text-right">Current completed</th>
+                <th className="text-right">Current in Gallatin</th>
+                <th className="text-right">Unfulfilled</th>
+                <th className="text-right">Programmed</th>
+              </tr>
+            </thead>
+            <tbody>
+              {history.rows.map((row) => (
+                <tr key={row.skuId}>
+                  <td className="font-mono text-sm">{row.sku}</td>
+                  <td>{row.name}</td>
+                  <td className="text-right">{row.currentCompleted.toLocaleString()}</td>
+                  <td className="text-right">
+                    <HistoryCell value={row.currentInGallatin} />
+                  </td>
+                  <td className="text-right">
+                    <HistoryCell value={row.unfulfilledQty} />
+                  </td>
+                  <td className="text-right">
+                    <HistoryCell value={row.programmedQty} />
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      </div>
+
+      <p className="text-xs text-gray-500 mt-4">
+        Need to build, raw materials and build time are left out on purpose.
+        They are derived from today's bills of materials and process times, and
+        applying those to an old count would read as history while actually
+        being a calculation about now.
+      </p>
+    </Layout>
   );
 }
 
@@ -1063,7 +1244,15 @@ function ForecastLoadError({ user }: { user: ForecastUser }) {
   );
 }
 
-function ForecastView({ user, data }: { user: ForecastUser; data: ForecastLiveData }) {
+function ForecastView({
+  user,
+  data,
+  today,
+}: {
+  user: ForecastUser;
+  data: ForecastLiveData;
+  today: string;
+}) {
   const {
     tab,
     basis,
@@ -1129,6 +1318,8 @@ function ForecastView({ user, data }: { user: ForecastUser; data: ForecastLiveDa
       {actionData?.success && (
         <div className="alert alert-success">{actionData.message}</div>
       )}
+
+      <AsOfPicker asOf="" today={today} />
 
       {/* Date range — drives both labor calc and programmed orders */}
       <div className="card mb-4">
