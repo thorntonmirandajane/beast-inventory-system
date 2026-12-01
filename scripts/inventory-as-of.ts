@@ -13,11 +13,17 @@
 //
 // Add --csv to get something you can paste into a spreadsheet, and --all to
 // include SKUs that were sitting at zero.
+//
+// --compare is the honesty check. On a day that was recorded, it runs the
+// rewind as well and prints both figures side by side. The gap between them is
+// a direct measurement of how far the rewind drifts, which is the only way to
+// know what a rebuilt day from before the snapshots is actually worth.
 
 import {
   isYmd,
   loadHistory,
   mtToday,
+  rewindCompletedTo,
 } from "../app/utils/inventory-history.server";
 import prisma from "../app/db.server";
 
@@ -26,9 +32,12 @@ async function main() {
   const day = (args.find((a) => !a.startsWith("--")) || "").trim();
   const csv = args.includes("--csv");
   const all = args.includes("--all");
+  const compare = args.includes("--compare");
 
   if (!isYmd(day)) {
-    console.error("Usage: npx tsx scripts/inventory-as-of.ts <YYYY-MM-DD> [--csv] [--all]");
+    console.error(
+      "Usage: npx tsx scripts/inventory-as-of.ts <YYYY-MM-DD> [--csv] [--all] [--compare]"
+    );
     process.exit(1);
   }
   if (day >= mtToday()) {
@@ -64,7 +73,7 @@ async function main() {
   console.log(`\nForecasting as of ${day}`);
   console.log(
     history.source === "snapshot"
-      ? `Source: recorded that day${history.capturedAt ? ` (first captured ${history.capturedAt})` : ""}`
+      ? `Source: recorded that day${history.capturedAt ? ` (last written ${history.capturedAt})` : ""}`
       : "Source: rebuilt by rewinding the inventory ledger"
   );
   for (const note of history.notes) console.log(`  - ${note}`);
@@ -90,6 +99,44 @@ async function main() {
     `${w("", 26)} ${w(`${rows.length} SKU${rows.length === 1 ? "" : "s"}`, 36)} ${r(String(total), 10)}`
   );
   if (!all) console.log("\n(SKUs at zero are hidden; pass --all to include them.)");
+
+  if (compare) {
+    if (history.source !== "snapshot") {
+      console.log(
+        "\n--compare needs a day that was recorded. This one was already rebuilt, so there is nothing to measure it against."
+      );
+    } else {
+      const rewind = await rewindCompletedTo(day);
+      const diffs = rows
+        .map((row) => ({
+          sku: row.sku,
+          recorded: row.currentCompleted,
+          rebuilt: Math.max(0, rewind.completedBySkuId.get(row.skuId) ?? 0),
+        }))
+        .map((d) => ({ ...d, gap: d.rebuilt - d.recorded }));
+
+      const wrong = diffs.filter((d) => d.gap !== 0);
+      console.log(`\nRewind check against the recorded figures for ${day}`);
+      console.log(
+        `${wrong.length} of ${diffs.length} SKUs differ. Total recorded ${diffs.reduce(
+          (n, d) => n + d.recorded,
+          0
+        )}, total rebuilt ${diffs.reduce((n, d) => n + d.rebuilt, 0)}.`
+      );
+      if (wrong.length > 0) {
+        console.log(`\n${w("SKU", 26)} ${r("Recorded", 10)} ${r("Rebuilt", 10)} ${r("Gap", 8)}`);
+        console.log("-".repeat(58));
+        for (const d of wrong.sort((x, y) => Math.abs(y.gap) - Math.abs(x.gap))) {
+          console.log(
+            `${w(d.sku, 26)} ${r(String(d.recorded), 10)} ${r(String(d.rebuilt), 10)} ${r(
+              d.gap > 0 ? `+${d.gap}` : String(d.gap),
+              8
+            )}`
+          );
+        }
+      }
+    }
+  }
 
   await prisma.$disconnect();
 }
