@@ -1093,7 +1093,7 @@ function AsOfPicker({ asOf, today }: { asOf: string; today: string }) {
             </Link>
           )}
           <span className="text-xs text-gray-500 ml-2">
-            Shows where each number stood at the end of the day you pick.
+            Shows where each number stood on the day you pick.
           </span>
         </Form>
       </div>
@@ -1144,7 +1144,10 @@ function HistoryView({
         <strong>
           {history.source === "snapshot" ? "Recorded that day" : "Rebuilt from the ledger"}
         </strong>
-        {captured && ` · first captured ${captured.toLocaleString()}`}
+        {history.source === "reconstructed" && (
+          <span> · an estimate, not a record</span>
+        )}
+        {captured && ` · as the tab last stood that day, ${captured.toLocaleString()}`}
         {history.notes.length > 0 && (
           <ul className="mt-2 list-disc list-inside space-y-1">
             {history.notes.map((note) => (

@@ -77,11 +77,11 @@ export interface CaptureResult {
 /**
  * Record today's numbers in one statement.
  *
- * Safe to call on every page view. Current Completed is always refreshed,
- * since it comes straight from our own tables and the latest read of the day
- * is the best one. The three integration-fed columns are COALESCEd, so a
- * number already recorded is never revised, and a null left by an outage gets
- * filled the next time a view does have the number.
+ * Safe to call on every page view. The newest reading wins on all four
+ * columns, so a day's row ends up holding the last state the tab was in that
+ * day. The three integration-fed columns are COALESCEd the newest-first way
+ * round, which means an outage writing null can never wipe out a number
+ * already recorded, and a null left by an earlier outage still gets filled.
  */
 export async function captureDailySnapshot(
   rows: SnapshotRow[],
@@ -139,9 +139,9 @@ export async function captureDailySnapshot(
      VALUES ${groups.join(", ")}
      ON CONFLICT ("day", "skuId") DO UPDATE SET
        "currentCompleted"  = EXCLUDED."currentCompleted",
-       "currentInGallatin" = COALESCE("inventory_snapshots"."currentInGallatin", EXCLUDED."currentInGallatin"),
-       "unfulfilledQty"    = COALESCE("inventory_snapshots"."unfulfilledQty",    EXCLUDED."unfulfilledQty"),
-       "programmedQty"     = COALESCE("inventory_snapshots"."programmedQty",     EXCLUDED."programmedQty"),
+       "currentInGallatin" = COALESCE(EXCLUDED."currentInGallatin", "inventory_snapshots"."currentInGallatin"),
+       "unfulfilledQty"    = COALESCE(EXCLUDED."unfulfilledQty",    "inventory_snapshots"."unfulfilledQty"),
+       "programmedQty"     = COALESCE(EXCLUDED."programmedQty",     "inventory_snapshots"."programmedQty"),
        "updatedAt"         = NOW()`,
     ...values
   );
@@ -149,25 +149,35 @@ export async function captureDailySnapshot(
   return { day, written: rows.length, filledGaps, skipped: false };
 }
 
-// Re-capturing on every page load would add a write to every view for no gain.
-// One capture per process per day is enough, unless that capture was missing an
-// integration, in which case a later view may be able to fill the gap.
-let lastCapture: { day: string; complete: boolean } | null = null;
+// Writing on every page view would add a write to every view for no gain, but
+// capturing only once a day would freeze the row at whatever the first view of
+// the morning happened to see. Re-capturing on a timer keeps the stored figure
+// tracking through the day, so it ends up close to where the day finished.
+const RECAPTURE_AFTER_MS = 2 * 60 * 60 * 1000;
+
+let lastCapture: { day: string; at: number; complete: boolean } | null = null;
 
 /**
- * Capture at most once a day per process, and again later that day only if the
- * earlier attempt was missing an integration. Never throws: a failed capture
- * must not take the forecasting page down with it.
+ * Capture if the day has turned over, if the last capture has gone stale, or if
+ * the last one was missing an integration that this view does have. Never
+ * throws: a failed capture must not take the forecasting page down with it.
  */
 export async function captureDailySnapshotIfDue(
   rows: SnapshotRow[],
   complete: boolean
 ): Promise<CaptureResult | null> {
   const day = mtToday();
-  if (lastCapture && lastCapture.day === day && lastCapture.complete) return null;
+  const now = Date.now();
+  const fresh =
+    lastCapture !== null &&
+    lastCapture.day === day &&
+    now - lastCapture.at < RECAPTURE_AFTER_MS &&
+    (lastCapture.complete || !complete);
+  if (fresh) return null;
+
   try {
     const result = await captureDailySnapshot(rows, day);
-    lastCapture = { day, complete };
+    lastCapture = { day, at: now, complete };
     return result;
   } catch (err) {
     console.error("[inventory-history] snapshot capture failed:", err);
@@ -308,9 +318,10 @@ export async function loadHistory(ymd: string): Promise<HistoryResult> {
         programmedQty: snap?.programmedQty ?? null,
       };
     });
+    // The row is rewritten through the day, so what matters is the last write.
     const capturedAt = snaps
-      .map((s) => s.capturedAt)
-      .sort((a, b) => a.getTime() - b.getTime())[0];
+      .map((s) => s.updatedAt)
+      .sort((a, b) => b.getTime() - a.getTime())[0];
     const missing = skus.filter((s) => !byId.has(s.id)).length;
     const notes: string[] = [];
     if (missing > 0) {
@@ -339,11 +350,26 @@ export async function loadHistory(ymd: string): Promise<HistoryResult> {
     programmedQty: null,
   }));
 
+  // The tab sums only COMPLETED rows above zero, while the rewind works on the
+  // signed total, because that is what the ledger's deltas apply to. Where a
+  // SKU is carrying a negative row the two bases differ, so say so rather than
+  // let the difference look like an error.
+  const negativeRows = await prisma.inventoryItem.count({
+    where: { state: "COMPLETED", quantity: { lt: 0 } },
+  });
+
   const notes = [
     RECONSTRUCTION_CAVEAT,
     "Gallatin, Unfulfilled and Programmed are blank: those come from ShipHero and Shopify, and neither was recorded that day.",
     `${rewind.movementsApplied} ledger movement${rewind.movementsApplied === 1 ? "" : "s"} rewound.`,
   ];
+  if (negativeRows > 0) {
+    notes.push(
+      `${negativeRows} completed inventory row${
+        negativeRows === 1 ? " is" : "s are"
+      } currently below zero. The tab hides those, so for the SKUs involved it reads higher than this rebuild.`
+    );
+  }
   if (rewind.unexplained.length > 0) {
     const n = rewind.unexplained.length;
     notes.push(
