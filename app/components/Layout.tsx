@@ -100,6 +100,14 @@ export function Layout({ user, children }: LayoutProps) {
                   </svg>
                   INVENTORY
                 </Link>
+                {user.role === "ADMIN" && (
+                <Link to="/inventory-snapshots" onClick={closeMobileMenu} className={`nav-link ${isActive("/inventory-snapshots") ? "active" : ""}`}>
+                  <svg fill="none" viewBox="0 0 24 24" strokeWidth={1.5} stroke="currentColor">
+                    <path strokeLinecap="round" strokeLinejoin="round" d="M12 6v6h4.5m4.5 0a9 9 0 11-18 0 9 9 0 0118 0z" />
+                  </svg>
+                  INVENTORY VALUE
+                </Link>
+                )}
                 {(user.role === "ADMIN" || user.role === "MANAGER") && (
                 <Link to="/inventory/import-counts" onClick={closeMobileMenu} className={`nav-link ${isActive("/inventory/import-counts") ? "active" : ""}`}>
                   <svg fill="none" viewBox="0 0 24 24" strokeWidth={1.5} stroke="currentColor">

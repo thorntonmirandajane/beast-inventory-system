@@ -3,6 +3,7 @@ import { useLoaderData, Link, useSearchParams, useFetcher } from "react-router";
 import type { InventoryState } from "@prisma/client";
 import { requireUser, createAuditLog } from "../utils/auth.server";
 import { logInventoryMovement } from "../utils/inventory.server";
+import { captureSnapshotIfStale } from "../utils/inventory-snapshot.server";
 import { Layout } from "../components/Layout";
 import prisma from "../db.server";
 import { useState, useEffect } from "react";
@@ -16,6 +17,9 @@ type PendingChange = {
 
 export const loader = async ({ request }: LoaderFunctionArgs) => {
   const user = await requireUser(request);
+  // Fire-and-forget daily valuation snapshot so inventory history builds
+  // reliably from the most-visited page, without adding latency here.
+  void captureSnapshotIfStale();
   const url = new URL(request.url);
   const typeFilter = url.searchParams.get("type") || "all";
   const search = url.searchParams.get("search") || "";

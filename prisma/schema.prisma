@@ -963,6 +963,20 @@ model InventorySnapshot {
   @@map("inventory_snapshots")
 }
 
+// Daily point-in-time full-inventory valuation: on-hand quantities per SKU,
+// valued at that day's unit cost (latest PO cost, else preferred-vendor cost).
+// One row per Mountain-time day; `data` holds the per-SKU rows for export.
+// Distinct from InventorySnapshot above, which tracks forecasting figures.
+model InventoryValuationSnapshot {
+  id         String   @id @default(cuid())
+  date       String   @unique // YYYY-MM-DD in Mountain time
+  capturedAt DateTime @default(now())
+  totalValue Float    @default(0)
+  data       Json
+
+  @@map("inventory_valuation_snapshots")
+}
+
 model FulfillmentSkuMap {
   id           String   @id @default(cuid())
   /**

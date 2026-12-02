@@ -17,6 +17,7 @@ export default [
   route("fulfillment-compare/export", "routes/fulfillment-compare.export.tsx"),
   route("backorder", "routes/backorder.tsx"),
   route("inventory", "routes/inventory.tsx"),
+  route("inventory-snapshots", "routes/inventory-snapshots.tsx"),
   route("inventory/import-counts", "routes/inventory.import-counts.tsx"),
   route("inventory/spot-check", "routes/inventory.spot-check.tsx"),
   route("skus", "routes/skus._index.tsx"),
