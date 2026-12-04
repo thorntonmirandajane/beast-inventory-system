@@ -603,22 +603,24 @@ export const action = async ({ request }: ActionFunctionArgs) => {
     let updatedCount = 0;
 
     for (const sku of completedSkus) {
-      const forecastedQtyStr = formData.get(`forecastedQty_${sku.id}`) as string;
-      const currentInGallatinStr = formData.get(`currentInGallatin_${sku.id}`) as string;
+      const forecastedQtyStr = formData.get(`forecastedQty_${sku.id}`) as string | null;
+      if (forecastedQtyStr == null) continue; // field not on the form for this SKU
 
-      if (forecastedQtyStr && currentInGallatinStr) {
-        const quantity = parseInt(forecastedQtyStr, 10);
-        const currentInGallatin = parseInt(currentInGallatinStr, 10);
+      const quantity = parseInt(forecastedQtyStr, 10);
+      if (isNaN(quantity) || quantity < 0) continue;
 
-        if (!isNaN(quantity) && !isNaN(currentInGallatin) && quantity >= 0 && currentInGallatin >= 0) {
-          await prisma.forecast.upsert({
-            where: { skuId: sku.id },
-            create: { skuId: sku.id, quantity, currentInGallatin },
-            update: { quantity, currentInGallatin },
-          });
-          updatedCount++;
-        }
-      }
+      // Gallatin is optional — a missing/blank live figure must never block saving
+      // the forecast (the old code skipped the whole row when it was absent).
+      const gStr = formData.get(`currentInGallatin_${sku.id}`) as string | null;
+      const gParsed = gStr != null ? parseInt(gStr, 10) : NaN;
+      const currentInGallatin = !isNaN(gParsed) && gParsed >= 0 ? gParsed : 0;
+
+      await prisma.forecast.upsert({
+        where: { skuId: sku.id },
+        create: { skuId: sku.id, quantity, currentInGallatin },
+        update: { quantity, currentInGallatin },
+      });
+      updatedCount++;
     }
 
     await createAuditLog(user.id, "BULK_UPDATE_FORECASTS", "Forecast", "", {
@@ -1375,7 +1377,7 @@ function ForecastView({
           <span className="text-xs text-gray-500">
             {basis === "forecast"
               ? "Need-to-Build and Raw Materials use your saved Forecasted Demand — not live orders."
-              : "Need-to-Build and Raw Materials use live unfulfilled + programmed Shopify orders."}
+              : "Need-to-Build and Raw Materials use live unfulfilled + programmed Shopify orders. Forecasted Demand you enter is saved, but it won’t drive Need-to-Build until you switch to “Saved forecast (what-if).”"}
           </span>
         </div>
       </div>
