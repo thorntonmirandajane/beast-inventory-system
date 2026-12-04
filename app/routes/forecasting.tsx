@@ -593,6 +593,7 @@ export const action = async ({ request }: ActionFunctionArgs) => {
   const formData = await request.formData();
   const intent = formData.get("intent") as string;
 
+  try {
   if (intent === "bulk-update-forecasts") {
     // Get all COMPLETED SKUs
     const completedSkus = await prisma.sku.findMany({
@@ -762,6 +763,13 @@ export const action = async ({ request }: ActionFunctionArgs) => {
   }
 
   return { error: "Invalid action" };
+  } catch (err) {
+    // Surface the real error instead of the generic "Something went wrong"
+    // boundary, and log the full detail server-side so we can fix the cause.
+    console.error(`[forecasting action] intent="${intent}" failed:`, err);
+    const msg = err instanceof Error ? err.message : String(err);
+    return { error: `Save failed: ${msg}` };
+  }
 };
 
 function ForecastRow({
