@@ -279,10 +279,18 @@ export const action = async ({ request, params }: ActionFunctionArgs) => {
 
     await prisma.$transaction(async (tx) => {
       for (const li of lineItems) {
+        const poItem = po.items.find((i) => i.id === li.poItemId)!;
+        // Keep "ready to ship" within the still-open quantity after this receipt,
+        // so "in production" (ordered - received - ready) can never go negative.
+        const clampedReady = Math.max(
+          0,
+          Math.min(poItem.quantityReadyToShip, poItem.quantityOrdered - li.quantityReceived),
+        );
         await tx.pOItem.update({
           where: { id: li.poItemId },
           data: {
             quantityReceived: li.quantityReceived,
+            quantityReadyToShip: clampedReady,
             unitCost:
               li.actualUnitCost != null && li.actualUnitCost > 0 ? li.actualUnitCost : undefined,
           },
@@ -414,6 +422,20 @@ export const action = async ({ request, params }: ActionFunctionArgs) => {
     return { success: true, message: notes ? "Notes saved." : "Notes cleared." };
   }
 
+  if (intent === "update-invoice") {
+    const invoiceFileUrl = ((formData.get("invoiceFileUrl") as string) || "").trim() || null;
+    const po = await prisma.purchaseOrder.findUnique({ where: { id: poId } });
+    if (!po) return { error: "PO not found" };
+
+    await prisma.purchaseOrder.update({ where: { id: poId }, data: { invoiceFileUrl } });
+
+    await createAuditLog(user.id, "UPDATE_PO_INVOICE", "PurchaseOrder", poId, {
+      poNumber: po.poNumber,
+    });
+
+    return { success: true, message: invoiceFileUrl ? "Invoice attached." : "Invoice removed." };
+  }
+
   return { error: "Invalid action" };
 };
 
@@ -436,6 +458,8 @@ export default function POShow() {
   const isSubmitting = navigation.state === "submitting";
   const notesFetcher = useFetcher<typeof action>();
   const notesSaving = notesFetcher.state !== "idle";
+  const invoiceFetcher = useFetcher<typeof action>();
+  const invoiceSaving = invoiceFetcher.state !== "idle";
 
   const [searchParams, setSearchParams] = useSearchParams();
   const canEdit = po.status === "SUBMITTED";
@@ -748,6 +772,49 @@ export default function POShow() {
               </div>
             </notesFetcher.Form>
           </div>
+          <div className="col-span-2 md:col-span-4">
+            <div className="text-gray-500 mb-1">Supplier Invoice</div>
+            {po.invoiceFileUrl ? (
+              <div className="flex items-center gap-3 flex-wrap">
+                <a href={po.invoiceFileUrl} target="_blank" rel="noopener noreferrer">
+                  <img
+                    src={po.invoiceFileUrl}
+                    alt="Supplier invoice"
+                    className="max-h-40 rounded border hover:opacity-90"
+                  />
+                </a>
+                <button
+                  type="button"
+                  className="btn btn-sm btn-ghost text-red-600"
+                  disabled={invoiceSaving}
+                  onClick={() =>
+                    invoiceFetcher.submit(
+                      { intent: "update-invoice", invoiceFileUrl: "" },
+                      { method: "post" },
+                    )
+                  }
+                >
+                  {invoiceSaving ? "Saving…" : "Remove invoice"}
+                </button>
+              </div>
+            ) : (
+              <ImageUpload
+                label=""
+                helpText="Upload a photo or scan of the supplier invoice (image only)"
+                folder="po-invoices"
+                onImageUploaded={(url) => {
+                  if (url)
+                    invoiceFetcher.submit(
+                      { intent: "update-invoice", invoiceFileUrl: url },
+                      { method: "post" },
+                    );
+                }}
+              />
+            )}
+            {invoiceFetcher.data?.success && !invoiceSaving && (
+              <span className="text-xs text-green-600">{invoiceFetcher.data.message}</span>
+            )}
+          </div>
         </div>
       </div>
 
@@ -772,6 +839,8 @@ export default function POShow() {
                   <th>Manufacturer</th>
                   <th className="text-right">Ordered</th>
                   <th className="text-right">Received</th>
+                  <th className="text-right">Ready to ship</th>
+                  <th className="text-right">In production</th>
                   <th className="text-right">$/unit</th>
                 </tr>
               </thead>
@@ -779,7 +848,12 @@ export default function POShow() {
                 {po.items.map((item) => (
                   <tr key={item.id}>
                     <td className="font-mono text-sm">{item.sku.sku.toUpperCase()}</td>
-                    <td>{item.sku.name}</td>
+                    <td>
+                      {item.sku.name}
+                      {item.notes && (
+                        <div className="text-xs text-gray-500 italic mt-0.5">{item.notes}</div>
+                      )}
+                    </td>
                     <td className="text-sm">{item.manufacturer?.name || "—"}</td>
                     <td className="text-right">{item.quantityOrdered}</td>
                     <td className="text-right">
@@ -792,6 +866,10 @@ export default function POShow() {
                       }>
                         {item.quantityReceived}
                       </span>
+                    </td>
+                    <td className="text-right">{item.quantityReadyToShip}</td>
+                    <td className="text-right">
+                      {Math.max(0, item.quantityOrdered - item.quantityReceived - item.quantityReadyToShip)}
                     </td>
                     <td className="text-right">
                       {item.unitCost != null ? `$${item.unitCost.toFixed(2)}` : <span className="text-gray-400">—</span>}

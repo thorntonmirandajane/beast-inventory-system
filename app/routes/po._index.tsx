@@ -82,10 +82,23 @@ export const action = async ({ request }: ActionFunctionArgs) => {
       quantity: number;
       manufacturerId?: string | null;
       unitCost?: number | null;
+      readyToShip?: number | null;
+      received?: number | null;
+      productionNotes?: string | null;
     }[] = itemsJson ? JSON.parse(itemsJson) : [];
 
     if (items.length === 0) {
       return { error: "At least one item is required" };
+    }
+    for (const it of items) {
+      const received = Math.max(0, Math.floor(it.received || 0));
+      const ready = Math.max(0, Math.floor(it.readyToShip || 0));
+      if (received > it.quantity) {
+        return { error: `Received (${received}) can't be more than ordered (${it.quantity}).` };
+      }
+      if (ready > it.quantity - received) {
+        return { error: `Ready to ship (${ready}) can't exceed the open quantity (${it.quantity - received}).` };
+      }
     }
 
     // Use the entered PO number if given; otherwise auto-generate the next one
@@ -117,12 +130,22 @@ export const action = async ({ request }: ActionFunctionArgs) => {
         notes: notes || null,
         createdById: user.id,
         items: {
-          create: items.map((item) => ({
-            skuId: item.skuId,
-            quantityOrdered: item.quantity,
-            manufacturerId: item.manufacturerId || null,
-            unitCost: item.unitCost && item.unitCost > 0 ? item.unitCost : null,
-          })),
+          create: items.map((item) => {
+            const received = Math.max(0, Math.floor(item.received || 0));
+            const ready = Math.min(
+              Math.max(0, Math.floor(item.readyToShip || 0)),
+              item.quantity - received,
+            );
+            return {
+              skuId: item.skuId,
+              quantityOrdered: item.quantity,
+              quantityReceived: received,
+              quantityReadyToShip: ready,
+              manufacturerId: item.manufacturerId || null,
+              unitCost: item.unitCost && item.unitCost > 0 ? item.unitCost : null,
+              notes: (item.productionNotes || "").trim() || null,
+            };
+          }),
         },
       },
     });
@@ -140,7 +163,7 @@ export const action = async ({ request }: ActionFunctionArgs) => {
     const estimatedArrival = (formData.get("estimatedArrival") as string) || "";
     const notes = (formData.get("notes") as string) || "";
     const itemsJson = formData.get("itemsJson") as string;
-    const items: { poItemId?: string; skuId: string; quantity: number; manufacturerId?: string | null; unitCost?: number | null }[] = itemsJson ? JSON.parse(itemsJson) : [];
+    const items: { poItemId?: string; skuId: string; quantity: number; manufacturerId?: string | null; unitCost?: number | null; readyToShip?: number | null; productionNotes?: string | null }[] = itemsJson ? JSON.parse(itemsJson) : [];
     if (items.length === 0) return { error: "At least one item is required" };
 
     const po = await prisma.purchaseOrder.findUnique({ where: { id: poId }, include: { items: { include: { sku: true } } } });
@@ -177,10 +200,18 @@ export const action = async ({ request }: ActionFunctionArgs) => {
       const removeIds = po.items.filter((i) => !keptIds.has(i.id)).map((i) => i.id);
       if (removeIds.length) await tx.pOItem.deleteMany({ where: { id: { in: removeIds } } });
       for (const it of items) {
+        const ex = it.poItemId ? existingById.get(it.poItemId) : null;
+        const received = ex?.quantityReceived ?? 0;
+        const ready = Math.min(
+          Math.max(0, Math.floor(it.readyToShip || 0)),
+          it.quantity - received,
+        );
         const data = {
           quantityOrdered: it.quantity,
+          quantityReadyToShip: ready,
           unitCost: it.unitCost && it.unitCost > 0 ? it.unitCost : null,
           manufacturerId: it.manufacturerId || null,
+          notes: (it.productionNotes || "").trim() || null,
         };
         if (it.poItemId) await tx.pOItem.update({ where: { id: it.poItemId }, data });
         else await tx.pOItem.create({ data: { purchaseOrderId: poId, skuId: it.skuId, ...data } });
@@ -320,7 +351,12 @@ export default function PurchaseOrders() {
     unitCost?: number | null;
     poItemId?: string;
     received?: number;
+    readyToShip?: number;
+    productionNotes?: string;
   }[]>([]);
+  const patchItem = (skuId: string, patch: Partial<(typeof selectedItems)[number]>) => {
+    setSelectedItems((items) => items.map((it) => (it.skuId === skuId ? { ...it, ...patch } : it)));
+  };
   const [searchTerm, setSearchTerm] = useState("");
   // Local YYYY-MM-DD for a stored Date (so the ETA input shows the right day).
   const toDateInput = (d: any) => {
@@ -334,6 +370,7 @@ export default function PurchaseOrders() {
       skuId: it.skuId, sku: it.sku.sku, name: it.sku.name,
       quantity: it.quantityOrdered, manufacturerId: it.manufacturerId, unitCost: it.unitCost,
       poItemId: it.id, received: it.quantityReceived,
+      readyToShip: it.quantityReadyToShip ?? 0, productionNotes: it.notes || "",
     })));
     setSearchTerm("");
     setShowCreateForm(true);
@@ -461,6 +498,9 @@ export default function PurchaseOrders() {
                   quantity: i.quantity,
                   manufacturerId: i.manufacturerId,
                   unitCost: i.unitCost,
+                  readyToShip: i.readyToShip ?? 0,
+                  received: i.received ?? 0,
+                  productionNotes: i.productionNotes ?? "",
                 })))}
               />
 
@@ -565,6 +605,62 @@ export default function PurchaseOrders() {
                                 <path strokeLinecap="round" strokeLinejoin="round" d="M6 18L18 6M6 6l12 12" />
                               </svg>
                             </button>
+                          </div>
+                          <div className="w-full flex items-end gap-4 flex-wrap pt-2 mt-1 border-t border-blue-200">
+                            {!editingPO && (
+                              <div className="flex flex-col">
+                                <span className="text-xs text-gray-500">Received so far</span>
+                                <input
+                                  type="number"
+                                  value={item.received ?? 0}
+                                  min={0}
+                                  max={item.quantity}
+                                  onChange={(e) => {
+                                    const v = Math.max(0, Math.min(item.quantity, parseInt(e.target.value, 10) || 0));
+                                    const ready = Math.min(item.readyToShip ?? 0, item.quantity - v);
+                                    patchItem(item.skuId, { received: v, readyToShip: ready });
+                                  }}
+                                  className="form-input w-24 text-right text-sm"
+                                />
+                              </div>
+                            )}
+                            {editingPO && !!item.received && item.received > 0 && (
+                              <div className="flex flex-col">
+                                <span className="text-xs text-gray-500">Received</span>
+                                <span className="text-sm font-medium h-9 flex items-center">{item.received}</span>
+                              </div>
+                            )}
+                            <div className="flex flex-col">
+                              <span className="text-xs text-gray-500">Ready to ship</span>
+                              <input
+                                type="number"
+                                value={item.readyToShip ?? 0}
+                                min={0}
+                                max={item.quantity - (item.received ?? 0)}
+                                onChange={(e) => {
+                                  const cap = item.quantity - (item.received ?? 0);
+                                  const v = Math.max(0, Math.min(cap, parseInt(e.target.value, 10) || 0));
+                                  patchItem(item.skuId, { readyToShip: v });
+                                }}
+                                className="form-input w-24 text-right text-sm"
+                              />
+                            </div>
+                            <div className="flex flex-col">
+                              <span className="text-xs text-gray-500">In production</span>
+                              <span className="text-sm font-medium h-9 flex items-center">
+                                {Math.max(0, item.quantity - (item.received ?? 0) - (item.readyToShip ?? 0))}
+                              </span>
+                            </div>
+                            <div className="flex flex-col flex-1 min-w-[180px]">
+                              <span className="text-xs text-gray-500">Production notes</span>
+                              <input
+                                type="text"
+                                value={item.productionNotes ?? ""}
+                                onChange={(e) => patchItem(item.skuId, { productionNotes: e.target.value })}
+                                placeholder="e.g. 500 in production, done next week"
+                                className="form-input text-sm"
+                              />
+                            </div>
                           </div>
                         </div>
                       );
@@ -775,6 +871,8 @@ export default function PurchaseOrders() {
                               <th>Name</th>
                               <th className="text-right">Ordered</th>
                               <th className="text-right">Received</th>
+                              <th className="text-right">Ready to ship</th>
+                              <th className="text-right">In production</th>
                               <th className="text-right">$/unit</th>
                               {po.status === "SUBMITTED" && <th className="text-right">Actions</th>}
                             </tr>
@@ -783,7 +881,12 @@ export default function PurchaseOrders() {
                             {po.items.map((item) => (
                               <tr key={item.id}>
                                 <td className="font-mono text-sm">{item.sku.sku.toUpperCase()}</td>
-                                <td>{item.sku.name}</td>
+                                <td>
+                                  {item.sku.name}
+                                  {item.notes && (
+                                    <div className="text-xs text-gray-500 italic mt-0.5">{item.notes}</div>
+                                  )}
+                                </td>
                                 <td className="text-right">
                                   {po.status === "SUBMITTED" ? (
                                     <Form method="post" className="inline-flex items-center gap-1">
@@ -811,6 +914,10 @@ export default function PurchaseOrders() {
                                   }>
                                     {item.quantityReceived}
                                   </span>
+                                </td>
+                                <td className="text-right">{item.quantityReadyToShip}</td>
+                                <td className="text-right">
+                                  {Math.max(0, item.quantityOrdered - item.quantityReceived - item.quantityReadyToShip)}
                                 </td>
                                 <td className="text-right">
                                   {item.unitCost != null ? `$${item.unitCost.toFixed(2)}` : <span className="text-gray-400">—</span>}

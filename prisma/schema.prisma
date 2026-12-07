@@ -149,6 +149,8 @@ model PurchaseOrder {
   approvedById     String?
   approvedAt       DateTime?
   notes            String?
+  // Optional attached supplier invoice (image/scan URL via Cloudinary).
+  invoiceFileUrl   String?
 
   // Parent/child relationship for splits
   parentPOId String?
@@ -181,7 +183,13 @@ model POItem {
   skuId            String
   quantityOrdered  Int
   quantityReceived Int           @default(0)
+  // Supplier has finished these and is holding them, not yet received. Entered by
+  // hand; kept <= (quantityOrdered - quantityReceived). "In production" is always
+  // derived (quantityOrdered - quantityReceived - quantityReadyToShip), never stored.
+  quantityReadyToShip Int        @default(0)
   unitCost         Float?
+  // Per-line production notes (e.g. "500 in production, done next week"). Reuses
+  // the pre-existing unused `notes` field.
   notes            String?
   manufacturerId   String?
   manufacturer     Manufacturer? @relation(fields: [manufacturerId], references: [id])
