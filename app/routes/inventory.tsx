@@ -4,9 +4,10 @@ import type { InventoryState } from "@prisma/client";
 import { requireUser, createAuditLog } from "../utils/auth.server";
 import { logInventoryMovement } from "../utils/inventory.server";
 import { captureSnapshotIfStale } from "../utils/inventory-snapshot.server";
+import { getPoSupplyBySkuId, computeForecastRawNeeds } from "../utils/raw-materials.server";
 import { Layout } from "../components/Layout";
 import prisma from "../db.server";
-import { useState, useEffect } from "react";
+import { useState, useEffect, Fragment } from "react";
 
 // Type for tracking pending changes
 type PendingChange = {
@@ -48,33 +49,13 @@ export const loader = async ({ request }: LoaderFunctionArgs) => {
     ],
   });
 
-  // Get pending PO items for raw materials
-  const pendingPOItems = await prisma.pOItem.findMany({
-    where: {
-      purchaseOrder: {
-        status: { in: ["SUBMITTED", "PARTIAL"] },
-      },
-    },
-    include: {
-      purchaseOrder: true,
-    },
-  });
+  // Per-SKU supply from every open PO: On Order / Ready to Ship / In Production,
+  // with the PO breakdown behind each number. Shared with the Forecasting tab.
+  const poSupply = await getPoSupplyBySkuId();
 
-  // Build map of on-order quantities by SKU
-  const onOrderBySkuId: Record<string, { quantity: number; poId: string; poNumber: string }[]> = {};
-  for (const item of pendingPOItems) {
-    const pending = item.quantityOrdered - item.quantityReceived;
-    if (pending > 0) {
-      if (!onOrderBySkuId[item.skuId]) {
-        onOrderBySkuId[item.skuId] = [];
-      }
-      onOrderBySkuId[item.skuId].push({
-        quantity: pending,
-        poId: item.purchaseOrder.id,
-        poNumber: item.purchaseOrder.poNumber,
-      });
-    }
-  }
+  // Per-raw "2027 Needs" from the saved forecast (net of finished stock),
+  // computed the same way the Forecasting tab does so the two screens agree.
+  const rawNeeds = await computeForecastRawNeeds();
 
   // Calculate "In Assembly" - how much of each RAW material is locked in assembled products
   // This needs to be RECURSIVE to account for nested sub-assemblies
@@ -172,9 +153,19 @@ export const loader = async ({ request }: LoaderFunctionArgs) => {
       }
     }
 
-    // Get on-order POs for this SKU (only for RAW materials)
-    const onOrderPOs = sku.type === "RAW" ? onOrderBySkuId[sku.id] || [] : [];
-    const totalOnOrder = onOrderPOs.reduce((sum, p) => sum + p.quantity, 0);
+    // Supply from open POs (RAW materials only): On Order / Ready to Ship /
+    // In Production, plus the PO breakdown behind the numbers.
+    const supply = sku.type === "RAW" ? poSupply.get(sku.id) : undefined;
+    const totalOnOrder = supply?.onOrder ?? 0;
+    const readyToShip = supply?.readyToShip ?? 0;
+    const inProduction = supply?.inProduction ?? 0;
+    const poLines = supply?.lines ?? [];
+
+    // 2027 Needs (raw required by the saved forecast, net of finished stock) and
+    // Short/Surplus = Needs − RAW − On Order. Positive = short, negative = surplus.
+    const need = sku.type === "RAW" ? rawNeeds.get(sku.id) : undefined;
+    const needs2027 = need?.needed ?? 0;
+    const shortSurplus = sku.type === "RAW" ? needs2027 - byState.RAW - totalOnOrder : 0;
 
     // Get in-assembly quantity (how much of this SKU is locked in assemblies)
     const inAssembly = inAssemblyBySkuId[sku.id] || 0;
@@ -198,8 +189,12 @@ export const loader = async ({ request }: LoaderFunctionArgs) => {
       // For COMPLETED type, show COMPLETED state. For ASSEMBLY type, show ASSEMBLED state
       assembled: sku.type === "COMPLETED" ? byState.COMPLETED : byState.ASSEMBLED,
       inAssembly,
-      onOrderPOs,
+      poLines,
       totalOnOrder,
+      readyToShip,
+      inProduction,
+      needs2027,
+      shortSurplus,
     };
   });
 
@@ -254,6 +249,22 @@ export const loader = async ({ request }: LoaderFunctionArgs) => {
       case "onOrder":
         aVal = a.totalOnOrder;
         bVal = b.totalOnOrder;
+        break;
+      case "needs2027":
+        aVal = a.needs2027;
+        bVal = b.needs2027;
+        break;
+      case "readyToShip":
+        aVal = a.readyToShip;
+        bVal = b.readyToShip;
+        break;
+      case "inProduction":
+        aVal = a.inProduction;
+        bVal = b.inProduction;
+        break;
+      case "shortSurplus":
+        aVal = a.shortSurplus;
+        bVal = b.shortSurplus;
         break;
       default:
         aVal = a.sku;
@@ -720,6 +731,9 @@ export default function Inventory() {
     return true;
   });
 
+  // Which raw-material row has its open-PO breakdown expanded.
+  const [expandedPoSku, setExpandedPoSku] = useState<string | null>(null);
+
   // Determine which columns to show based on tab
   const shouldShowColumn = (column: string): boolean => {
     // Check if column is hidden by user
@@ -730,9 +744,9 @@ export default function Inventory() {
       return column !== "inAssembly";
     }
 
-    // Raw Materials tab - show RAW, Assembled (where used), and On Order
+    // Raw Materials tab - show RAW, Assembled (where used), forecast needs + supply
     if (typeFilter === "raw") {
-      return ["sku", "name", "category", "process", "grain", "diameter", "raw", "assembled", "onOrder"].includes(column);
+      return ["sku", "name", "category", "process", "grain", "diameter", "raw", "assembled", "needs2027", "onOrder", "readyToShip", "inProduction", "shortSurplus"].includes(column);
     }
 
     // Assembly tab - show Order, Type, Assembled columns (includes both ASSEMBLY and COMPLETED)
@@ -753,7 +767,7 @@ export default function Inventory() {
     // Raw materials can be in RAW state or used in assembled/completed products
     // So they should NOT show N/A for assembled column
     if (item.type === "RAW") {
-      return ["onOrder"].includes(column) === false && !["sku", "name", "category", "process", "raw", "assembled", "inAssembly"].includes(column);
+      return !["sku", "name", "category", "process", "raw", "assembled", "inAssembly", "onOrder", "needs2027", "readyToShip", "inProduction", "shortSurplus"].includes(column);
     }
 
     // For "All" tab, show N/A for invalid state/type combinations
@@ -895,7 +909,11 @@ export default function Inventory() {
       }
       return Array.from(values).sort();
     }
-    const values = new Set(tabEligibleInventory.map((item) => item[key]).filter(Boolean));
+    const values = new Set(
+      tabEligibleInventory
+        .map((item) => item[key])
+        .filter((v): v is string | number => typeof v === "string" || typeof v === "number"),
+    );
     return Array.from(values).sort();
   };
 
@@ -1246,6 +1264,11 @@ export default function Inventory() {
                       </div>
                     </th>
                   )}
+                  {shouldShowColumn("needs2027") && (
+                    <th className="text-right">
+                      <span className="cursor-pointer" onClick={() => handleSort("needs2027")}>2027 Needs {sortBy === "needs2027" && (sortDir === "asc" ? "↑" : "↓")}</span>
+                    </th>
+                  )}
                   {shouldShowColumn("onOrder") && (
                     <th className="text-right">
                       <div className="flex items-center justify-end gap-2">
@@ -1254,6 +1277,21 @@ export default function Inventory() {
                           <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M15 12a3 3 0 11-6 0 3 3 0 016 0z" /><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M2.458 12C3.732 7.943 7.523 5 12 5c4.478 0 8.268 2.943 9.542 7-1.274 4.057-5.064 7-9.542 7-4.477 0-8.268-2.943-9.542-7z" /></svg>
                         </button>
                       </div>
+                    </th>
+                  )}
+                  {shouldShowColumn("readyToShip") && (
+                    <th className="text-right">
+                      <span className="cursor-pointer" onClick={() => handleSort("readyToShip")}>Ready to Ship {sortBy === "readyToShip" && (sortDir === "asc" ? "↑" : "↓")}</span>
+                    </th>
+                  )}
+                  {shouldShowColumn("inProduction") && (
+                    <th className="text-right">
+                      <span className="cursor-pointer" onClick={() => handleSort("inProduction")}>In Production {sortBy === "inProduction" && (sortDir === "asc" ? "↑" : "↓")}</span>
+                    </th>
+                  )}
+                  {shouldShowColumn("shortSurplus") && (
+                    <th className="text-right">
+                      <span className="cursor-pointer" onClick={() => handleSort("shortSurplus")}>Short/Surplus {sortBy === "shortSurplus" && (sortDir === "asc" ? "↑" : "↓")}</span>
                     </th>
                   )}
                 </tr>
@@ -1357,13 +1395,17 @@ export default function Inventory() {
                   {shouldShowColumn("raw") && <th></th>}
                   {shouldShowColumn("assembled") && <th></th>}
                   {shouldShowColumn("inAssembly") && <th></th>}
+                  {shouldShowColumn("needs2027") && <th></th>}
                   {shouldShowColumn("onOrder") && <th></th>}
+                  {shouldShowColumn("readyToShip") && <th></th>}
+                  {shouldShowColumn("inProduction") && <th></th>}
+                  {shouldShowColumn("shortSurplus") && <th></th>}
                 </tr>
               </thead>
               <tbody>
                 {filteredInventory.map((item) => (
+                  <Fragment key={item.id}>
                   <tr
-                    key={item.id}
                     className={`hover:bg-gray-50 ${
                       dragFillState?.selectedRows.includes(item.id) ? "bg-blue-50" : ""
                     }`}
@@ -1493,23 +1535,108 @@ export default function Inventory() {
                         )}
                       </td>
                     )}
+                    {shouldShowColumn("needs2027") && (
+                      <td className="text-right">
+                        {item.type === "RAW" && item.needs2027 > 0 ? (
+                          <span className="text-sm">{item.needs2027.toLocaleString()}</span>
+                        ) : (
+                          <span className="text-gray-400 text-sm">{item.type === "RAW" ? "0" : "N/A"}</span>
+                        )}
+                      </td>
+                    )}
                     {shouldShowColumn("onOrder") && (
                       <td className="text-right">
-                        {shouldShowNA(item, "onOrder") ? (
-                          <span className="text-gray-400">N/A</span>
-                        ) : item.type === "RAW" && item.totalOnOrder > 0 ? (
-                          <Link
-                            to="/po?status=submitted"
+                        {item.type === "RAW" && item.totalOnOrder > 0 ? (
+                          <button
+                            type="button"
+                            onClick={() => setExpandedPoSku(expandedPoSku === item.id ? null : item.id)}
                             className="text-yellow-600 text-sm hover:underline"
+                            title="Show the POs behind this number"
                           >
-                            {item.totalOnOrder}
-                          </Link>
+                            {item.totalOnOrder.toLocaleString()} {expandedPoSku === item.id ? "▾" : "▸"}
+                          </button>
                         ) : (
-                          <span className="text-gray-400 text-sm">0</span>
+                          <span className="text-gray-400 text-sm">{item.type === "RAW" ? "0" : "N/A"}</span>
+                        )}
+                      </td>
+                    )}
+                    {shouldShowColumn("readyToShip") && (
+                      <td className="text-right">
+                        {item.type === "RAW" && item.readyToShip > 0 ? (
+                          <button
+                            type="button"
+                            onClick={() => setExpandedPoSku(expandedPoSku === item.id ? null : item.id)}
+                            className="text-green-600 text-sm hover:underline"
+                            title="Show the POs behind this number"
+                          >
+                            {item.readyToShip.toLocaleString()} {expandedPoSku === item.id ? "▾" : "▸"}
+                          </button>
+                        ) : (
+                          <span className="text-gray-400 text-sm">{item.type === "RAW" ? "0" : "N/A"}</span>
+                        )}
+                      </td>
+                    )}
+                    {shouldShowColumn("inProduction") && (
+                      <td className="text-right">
+                        {item.type === "RAW" && item.inProduction > 0 ? (
+                          <span className="text-sm">{item.inProduction.toLocaleString()}</span>
+                        ) : (
+                          <span className="text-gray-400 text-sm">{item.type === "RAW" ? "0" : "N/A"}</span>
+                        )}
+                      </td>
+                    )}
+                    {shouldShowColumn("shortSurplus") && (
+                      <td className="text-right">
+                        {item.type !== "RAW" ? (
+                          <span className="text-gray-400 text-sm">N/A</span>
+                        ) : item.shortSurplus > 0 ? (
+                          <span className="font-semibold text-red-600 text-sm">{item.shortSurplus.toLocaleString()} short</span>
+                        ) : item.shortSurplus < 0 ? (
+                          <span className="text-green-600 text-sm">{Math.abs(item.shortSurplus).toLocaleString()} surplus</span>
+                        ) : (
+                          <span className="text-gray-500 text-sm">0</span>
                         )}
                       </td>
                     )}
                   </tr>
+                  {expandedPoSku === item.id && item.poLines.length > 0 && (
+                    <tr>
+                      <td colSpan={99} className="bg-gray-50 p-0">
+                        <div className="p-3">
+                          <div className="text-xs font-semibold text-gray-600 mb-2">
+                            Open POs for {item.sku.toUpperCase()}
+                          </div>
+                          <table className="w-full text-sm">
+                            <thead>
+                              <tr className="text-left text-gray-500">
+                                <th className="pb-1 pr-4">PO</th>
+                                <th className="pb-1 pr-4">Status</th>
+                                <th className="pb-1 pr-4 text-right">On order</th>
+                                <th className="pb-1 pr-4 text-right">Ready to ship</th>
+                                <th className="pb-1 pr-4 text-right">In production</th>
+                                <th className="pb-1">Production notes</th>
+                              </tr>
+                            </thead>
+                            <tbody>
+                              {item.poLines.map((l) => (
+                                <tr key={l.poId} className="border-t border-gray-200">
+                                  <td className="py-1 pr-4 font-mono">
+                                    <Link to={`/po/${l.poId}`} className="text-blue-600 hover:underline">{l.poNumber}</Link>
+                                  </td>
+                                  <td className="py-1 pr-4">{l.status}</td>
+                                  <td className="py-1 pr-4 text-right">{l.open.toLocaleString()}</td>
+                                  <td className="py-1 pr-4 text-right">{l.readyToShip.toLocaleString()}</td>
+                                  <td className="py-1 pr-4 text-right">{l.inProduction.toLocaleString()}</td>
+                                  <td className="py-1 text-gray-600">{l.productionNotes || "—"}</td>
+                                </tr>
+                              ))}
+                            </tbody>
+                          </table>
+                        </div>
+                      </td>
+                    </tr>
+                  )}
+                  </Fragment>
                 ))}
               </tbody>
             </table>

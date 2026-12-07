@@ -23,79 +23,11 @@ import {
   type ProgrammedOrdersResponse,
 } from "../utils/queued-orders-client.server";
 import { resolveProcessConfig } from "../utils/process";
-
-// In-memory SKU info for the BOM explosion (loaded once).
-type ExplosionSku = {
-  id: string;
-  sku: string;
-  name: string;
-  type: string;
-  material: string | null;
-  bomComponents: { componentSkuId: string; quantity: number }[];
-};
-
-// Explode a completed SKU's BOM down to sub-assemblies + raws, allocating from a
-// SHARED availability `pool`. The pool is drawn down as each product consumes it,
-// so a component shared by several products isn't counted more than once — the
-// stored `available` on each map entry is the amount ALLOCATED to that product
-// (not the full stock), which makes shortfalls add up correctly across products.
-function explodeBomShared(
-  skuId: string,
-  quantity: number,
-  rawMaterials: Map<string, { skuId: string; sku: string; name: string; needed: number; available: number }>,
-  assemblies: Map<string, { skuId: string; sku: string; name: string; type: string; material: string | null; qtyPerUnit: number; totalNeeded: number; available: number }>,
-  skuInfo: Map<string, ExplosionSku>,
-  pool: Map<string, number>,
-  visited: Set<string> = new Set()
-): void {
-  if (visited.has(skuId)) return;
-  visited.add(skuId);
-
-  const sku = skuInfo.get(skuId);
-  if (!sku) return;
-
-  for (const bomComp of sku.bomComponents) {
-    const comp = skuInfo.get(bomComp.componentSkuId);
-    if (!comp) continue;
-
-    const qtyNeeded = bomComp.quantity * quantity;
-    const availNow = Math.max(0, pool.get(comp.id) ?? 0);
-    const allocated = Math.min(qtyNeeded, availNow);
-    pool.set(comp.id, availNow - allocated); // draw down the shared pool
-    const shortfall = qtyNeeded - allocated;
-
-    if (comp.type === "RAW") {
-      const existing = rawMaterials.get(comp.id);
-      if (existing) {
-        existing.needed += qtyNeeded;
-        existing.available += allocated;
-      } else {
-        rawMaterials.set(comp.id, { skuId: comp.id, sku: comp.sku, name: comp.name, needed: qtyNeeded, available: allocated });
-      }
-    } else if (comp.type === "ASSEMBLY") {
-      const existing = assemblies.get(comp.id);
-      if (existing) {
-        existing.totalNeeded += qtyNeeded;
-        existing.available += allocated;
-      } else {
-        assemblies.set(comp.id, {
-          skuId: comp.id,
-          sku: comp.sku,
-          name: comp.name,
-          type: comp.type,
-          material: comp.material,
-          qtyPerUnit: bomComp.quantity,
-          totalNeeded: qtyNeeded,
-          available: allocated,
-        });
-      }
-      // Build the shortfall (what stock couldn't cover) from its own components.
-      if (shortfall > 0) {
-        explodeBomShared(comp.id, shortfall, rawMaterials, assemblies, skuInfo, pool, new Set(visited));
-      }
-    }
-  }
-}
+import {
+  explodeBomShared,
+  getPoSupplyBySkuId,
+  type ExplosionSku,
+} from "../utils/raw-materials.server";
 
 export const loader = async ({ request }: LoaderFunctionArgs) => {
   const user = await requireUser(request);
@@ -487,6 +419,9 @@ async function buildForecastData({
     return total + (weeklyHours / 7 * daysDiff);
   }, 0);
 
+  // Per-SKU PO supply (On Order / Ready to Ship / In Production) across open POs.
+  const poSupply = await getPoSupplyBySkuId();
+
   // Full raw-materials requirement report: every raw needed across all completed
   // SKUs. needed = Σ per-SKU need; available = the single shared on-hand (NOT
   // per-product); short = max(0, needed − available). Using the shared pool's
@@ -518,8 +453,25 @@ async function buildForecastData({
     }
   }
   const rawMaterialsReport = Array.from(rawReportMap.values())
-    .map((r) => ({ ...r, short: Math.max(0, r.needed - r.available), breakdown: r.breakdown.sort((a, b) => b.needed - a.needed) }))
-    .sort((a, b) => b.short - a.short || b.needed - a.needed);
+    .map((r) => {
+      const supply = poSupply.get(r.skuId);
+      const onOrder = supply?.onOrder ?? 0;
+      const readyToShip = supply?.readyToShip ?? 0;
+      const inProduction = supply?.inProduction ?? 0;
+      // Short/Surplus = Needs − on-hand − On Order. Positive = still short,
+      // negative = surplus. (Raw counts only; assembled is never subtracted.)
+      const shortSurplus = r.needed - r.available - onOrder;
+      return {
+        ...r,
+        short: Math.max(0, r.needed - r.available),
+        onOrder,
+        readyToShip,
+        inProduction,
+        shortSurplus,
+        breakdown: r.breakdown.sort((a, b) => b.needed - a.needed),
+      };
+    })
+    .sort((a, b) => b.shortSurplus - a.shortSurplus || b.needed - a.needed);
 
   // Shortages-only view (same aggregated data, short > 0).
   const allRawMaterialShortages = rawMaterialsReport
@@ -1779,11 +1731,11 @@ function RawMaterialsTab({
   from,
   to,
 }: {
-  rows: { skuId: string; sku: string; name: string; needed: number; available: number; short: number; forSkus: string[]; breakdown: { sku: string; needed: number; allocated: number }[] }[];
+  rows: { skuId: string; sku: string; name: string; needed: number; available: number; short: number; onOrder: number; readyToShip: number; inProduction: number; shortSurplus: number; forSkus: string[]; breakdown: { sku: string; needed: number; allocated: number }[] }[];
   from: string;
   to: string;
 }) {
-  const shortRows = rows.filter((r) => r.short > 0);
+  const shortRows = rows.filter((r) => r.shortSurplus > 0);
   const [expanded, setExpanded] = useState<string | null>(null);
 
   if (rows.length === 0) {
@@ -1817,34 +1769,58 @@ function RawMaterialsTab({
               <th>Name</th>
               <th className="text-right">Needed</th>
               <th className="text-right">On Hand</th>
-              <th className="text-right">Short</th>
+              <th className="text-right">On Order</th>
+              <th className="text-right">Ready to ship</th>
+              <th className="text-right">Short/Surplus</th>
               <th>For</th>
+              <th></th>
             </tr>
           </thead>
           <tbody>
             {rows.map((r) => {
               const isOpen = expanded === r.skuId;
               const totalAllocated = r.breakdown.reduce((s, b) => s + b.allocated, 0);
+              const shortQty = Math.max(0, r.shortSurplus);
               return (
                 <React.Fragment key={r.skuId}>
-                  <tr className={`${r.short > 0 ? "bg-red-50" : ""} cursor-pointer`} onClick={() => setExpanded(isOpen ? null : r.skuId)}>
+                  <tr className={`${r.shortSurplus > 0 ? "bg-red-50" : ""} cursor-pointer`} onClick={() => setExpanded(isOpen ? null : r.skuId)}>
                     <td className="text-center text-gray-400">{isOpen ? "▾" : "▸"}</td>
                     <td className="font-mono text-sm">{r.sku}</td>
                     <td className="text-sm">{r.name}</td>
                     <td className="text-right">{r.needed.toLocaleString()}</td>
                     <td className="text-right">{r.available.toLocaleString()}</td>
                     <td className="text-right">
-                      {r.short > 0 ? (
-                        <span className="font-bold text-red-600">-{r.short.toLocaleString()}</span>
+                      {r.onOrder > 0 ? r.onOrder.toLocaleString() : <span className="text-gray-400">—</span>}
+                      {r.readyToShip > 0 && (
+                        <span className="block text-xs text-green-600">{r.readyToShip.toLocaleString()} ready</span>
+                      )}
+                    </td>
+                    <td className="text-right">{r.readyToShip > 0 ? r.readyToShip.toLocaleString() : <span className="text-gray-400">—</span>}</td>
+                    <td className="text-right">
+                      {r.shortSurplus > 0 ? (
+                        <span className="font-bold text-red-600">{r.shortSurplus.toLocaleString()} short</span>
+                      ) : r.shortSurplus < 0 ? (
+                        <span className="text-green-600">{Math.abs(r.shortSurplus).toLocaleString()} surplus</span>
                       ) : (
-                        <span className="text-green-600">0</span>
+                        <span className="text-gray-500">0</span>
                       )}
                     </td>
                     <td className="text-xs text-gray-500">{r.forSkus.join(", ")}</td>
+                    <td className="text-right">
+                      {shortQty > 0 && (
+                        <Link
+                          to={`/po?prefillSku=${r.skuId}&prefillQty=${shortQty}`}
+                          onClick={(e) => e.stopPropagation()}
+                          className="btn btn-xs btn-secondary whitespace-nowrap"
+                        >
+                          Start PO
+                        </Link>
+                      )}
+                    </td>
                   </tr>
                   {isOpen && (
                     <tr>
-                      <td colSpan={7} className="bg-gray-50 p-4">
+                      <td colSpan={10} className="bg-gray-50 p-4">
                         <div className="text-sm font-medium mb-2">Demand for {r.sku} by product</div>
                         <div className="overflow-x-auto">
                           <table className="w-full text-sm">
@@ -1890,7 +1866,8 @@ function RawMaterialsTab({
         </table>
         <p className="text-xs text-gray-400 mt-3">
           Click a row to see which products drive that material and how the on-hand stock was allocated.
-          Needed explodes the full BOM to raw, netting sub-assembly stock at each level. Open POs are not yet subtracted.
+          Needed explodes the full BOM to raw, netting sub-assembly stock at each level.
+          Short/Surplus = Needed − On Hand − On Order (raw counts only; assembled is never subtracted).
         </p>
       </div>
     </div>

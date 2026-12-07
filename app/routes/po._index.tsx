@@ -6,7 +6,7 @@ import {
   Link,
   useNavigation,
 } from "react-router";
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { requireRole, createAuditLog } from "../utils/auth.server";
 import { Layout } from "../components/Layout";
 import prisma from "../db.server";
@@ -64,7 +64,15 @@ export const loader = async ({ request }: LoaderFunctionArgs) => {
     approved: await prisma.purchaseOrder.count({ where: { status: "APPROVED" } }),
   };
 
-  return { user, purchaseOrders, rawSkus, counts, currentStatus: status };
+  // Optional pre-fill (from a Forecasting/Inventory "Start PO" shortage link).
+  const prefillSku = url.searchParams.get("prefillSku");
+  const prefillQty = parseInt(url.searchParams.get("prefillQty") || "", 10);
+  const prefill =
+    prefillSku && rawSkus.some((s) => s.id === prefillSku)
+      ? { skuId: prefillSku, qty: !isNaN(prefillQty) && prefillQty > 0 ? prefillQty : 1 }
+      : null;
+
+  return { user, purchaseOrders, rawSkus, counts, currentStatus: status, prefill };
 };
 
 export const action = async ({ request }: ActionFunctionArgs) => {
@@ -331,7 +339,7 @@ export const action = async ({ request }: ActionFunctionArgs) => {
 type PO = Awaited<ReturnType<typeof loader>>["purchaseOrders"][number];
 
 export default function PurchaseOrders() {
-  const { user, purchaseOrders, rawSkus, counts, currentStatus } =
+  const { user, purchaseOrders, rawSkus, counts, currentStatus, prefill } =
     useLoaderData<typeof loader>();
   const actionData = useActionData<typeof action>();
   const navigation = useNavigation();
@@ -357,6 +365,36 @@ export default function PurchaseOrders() {
   const patchItem = (skuId: string, patch: Partial<(typeof selectedItems)[number]>) => {
     setSelectedItems((items) => items.map((it) => (it.skuId === skuId ? { ...it, ...patch } : it)));
   };
+
+  // Pre-fill the create form from a "Start PO" shortage link (SKU + suggested qty).
+  const [prefillApplied, setPrefillApplied] = useState(false);
+  useEffect(() => {
+    if (!prefill || prefillApplied) return;
+    const sku = rawSkus.find((s) => s.id === prefill.skuId);
+    if (!sku) return;
+    const preferred = sku.manufacturers.find((m) => m.isPreferred) || sku.manufacturers[0];
+    setSelectedItems((items) =>
+      items.some((i) => i.skuId === sku.id)
+        ? items
+        : [
+            ...items,
+            {
+              skuId: sku.id,
+              sku: sku.sku,
+              name: sku.name,
+              quantity: prefill.qty,
+              manufacturerId: preferred?.manufacturerId || null,
+              unitCost: preferred?.cost ?? null,
+              readyToShip: 0,
+              received: 0,
+              productionNotes: "",
+            },
+          ],
+    );
+    setShowCreateForm(true);
+    setPrefillApplied(true);
+    if (typeof window !== "undefined") window.scrollTo({ top: 0, behavior: "smooth" });
+  }, [prefill, prefillApplied, rawSkus]);
   const [searchTerm, setSearchTerm] = useState("");
   // Local YYYY-MM-DD for a stored Date (so the ETA input shows the right day).
   const toDateInput = (d: any) => {
