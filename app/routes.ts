@@ -71,4 +71,13 @@ export default [
   route("api/upload-image", "routes/api.upload-image.tsx"),
   route("api/test-cloudinary", "routes/api.test-cloudinary.tsx"),
   route("api/dealer/stg-stock", "routes/api.dealer.stg-stock.tsx"),
+  // Read-only endpoints for the Archery Brand Brain. The files have existed
+  // since May but were never registered here, so every call landed on the
+  // SPA catch-all and came back as a 404 of HTML — which looked to the brain
+  // like an inventory system with no inventory in it.
+  route("api/brain/inventory-status", "routes/api.brain.inventory-status.tsx"),
+  route("api/brain/low-stock", "routes/api.brain.low-stock.tsx"),
+  route("api/brain/open-purchase-orders", "routes/api.brain.open-purchase-orders.tsx"),
+  route("api/brain/open-work-orders", "routes/api.brain.open-work-orders.tsx"),
+  route("api/brain/sku/:sku", "routes/api.brain.sku.$sku.tsx"),
 ] satisfies RouteConfig;
