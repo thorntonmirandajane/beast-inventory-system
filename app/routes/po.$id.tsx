@@ -14,6 +14,7 @@ import { Layout } from "../components/Layout";
 import prisma from "../db.server";
 import { addInventory } from "../utils/inventory.server";
 import { CARRIERS, carrierTrackingUrl } from "../utils/carriers";
+import { addressLines } from "../utils/address";
 import { ImageUpload } from "../components/ImageUpload";
 import { MultiImageUpload } from "../components/MultiImageUpload";
 
@@ -40,6 +41,8 @@ export const loader = async ({ request, params }: LoaderFunctionArgs) => {
       },
       createdBy: true,
       approvedBy: true,
+      shipToLocation: true,
+      vendor: true,
     },
   });
 
@@ -100,6 +103,10 @@ export const action = async ({ request, params }: ActionFunctionArgs) => {
         data: {
           poNumber: childPoNumber,
           vendorName: parent.vendorName,
+          // A split is the same order to the same vendor, going to the same
+          // place — carry both addresses down so the child's PDF prints them.
+          vendorId: parent.vendorId,
+          shipToLocationId: parent.shipToLocationId,
           estimatedArrival: parent.estimatedArrival,
           parentPOId: parent.id,
           notes: childNotes,
@@ -197,6 +204,10 @@ export const action = async ({ request, params }: ActionFunctionArgs) => {
         data: {
           poNumber: childPoNumber,
           vendorName: parent.vendorName,
+          // A split is the same order to the same vendor, going to the same
+          // place — carry both addresses down so the child's PDF prints them.
+          vendorId: parent.vendorId,
+          shipToLocationId: parent.shipToLocationId,
           estimatedArrival: parent.estimatedArrival,
           parentPOId: parent.id,
           status: "IN_ROUTE",
@@ -692,6 +703,39 @@ export default function POShow() {
 
       {actionData?.error && <div className="alert alert-error">{actionData.error}</div>}
       {actionData?.success && <div className="alert alert-success">{actionData.message}</div>}
+
+      {/* Addresses. Edited on the PO list (Edit on an open PO); shown here and
+          on the PDF. */}
+      <div className="card mb-6">
+        <div className="card-body grid grid-cols-1 md:grid-cols-2 gap-6 text-sm">
+          <div>
+            <div className="text-gray-500 mb-1">Vendor</div>
+            <div className="font-semibold">{po.vendor?.name || po.vendorName}</div>
+            {addressLines(po.vendor).map((line, i) => (
+              <div key={i} className="text-gray-600">{line}</div>
+            ))}
+            {po.vendor && addressLines(po.vendor).length === 0 && (
+              <div className="text-gray-400">No address on file</div>
+            )}
+          </div>
+          <div>
+            <div className="text-gray-500 mb-1">Ship to</div>
+            {po.shipToLocation ? (
+              <>
+                <div className="font-semibold">{po.shipToLocation.name}</div>
+                {addressLines(po.shipToLocation).map((line, i) => (
+                  <div key={i} className="text-gray-600">{line}</div>
+                ))}
+                {addressLines(po.shipToLocation).length === 0 && (
+                  <div className="text-gray-400">No address on file</div>
+                )}
+              </>
+            ) : (
+              <div className="text-gray-400">Not set</div>
+            )}
+          </div>
+        </div>
+      </div>
 
       {/* Summary */}
       <div className="card mb-6">

@@ -152,6 +152,19 @@ model PurchaseOrder {
   // Optional attached supplier invoice (image/scan URL via Cloudinary).
   invoiceFileUrl   String?
 
+  // Where the goods are going: one of our own facilities. The PO prints this as
+  // the "ship to" / issuing address. Nullable because every PO written before
+  // addresses existed has none, and a missing address should print blank rather
+  // than silently claim the wrong facility.
+  shipToLocationId String?
+  shipToLocation   Location? @relation(fields: [shipToLocationId], references: [id], onDelete: SetNull)
+
+  // Who the PO is addressed to. `vendorName` stays the display string (it is on
+  // every historical row and several read-only feeds), and is kept in step with
+  // this relation whenever one is chosen.
+  vendorId String?
+  vendor   Manufacturer? @relation("POVendor", fields: [vendorId], references: [id], onDelete: SetNull)
+
   // Parent/child relationship for splits
   parentPOId String?
   parentPO   PurchaseOrder?  @relation("POSplit", fields: [parentPOId], references: [id], onDelete: SetNull)
@@ -174,6 +187,8 @@ model PurchaseOrder {
   @@index([status])
   @@index([poNumber])
   @@index([parentPOId])
+  @@index([shipToLocationId])
+  @@index([vendorId])
   @@map("purchase_orders")
 }
 
@@ -443,12 +458,51 @@ model Manufacturer {
   id               String            @id @default(cuid())
   name             String            @unique
   isActive         Boolean           @default(true)
+
+  // Remit-to / ship-from address, printed on the PO. All optional: most of
+  // these rows pre-date the address fields and a blank line prints as blank.
+  contactName  String?
+  addressLine1 String?
+  addressLine2 String?
+  city         String?
+  state        String?
+  postalCode   String?
+  country      String?
+  phone        String?
+  email        String?
+
   createdAt        DateTime          @default(now())
   updatedAt        DateTime          @updatedAt
   poItems          POItem[]
+  purchaseOrders   PurchaseOrder[]   @relation("POVendor")
   skuManufacturers SkuManufacturer[]
 
   @@map("manufacturers")
+}
+
+// One of our own facilities (Gallatin, Utah, ...). Used as the ship-to /
+// issuing address on a purchase order. Deliberately a table rather than a
+// hard-coded list so a new facility is a form, not a deploy.
+model Location {
+  id           String  @id @default(cuid())
+  name         String  @unique
+  contactName  String?
+  addressLine1 String?
+  addressLine2 String?
+  city         String?
+  state        String?
+  postalCode   String?
+  country      String?
+  phone        String?
+  email        String?
+  isDefault    Boolean @default(false)
+  isActive     Boolean @default(true)
+
+  createdAt      DateTime        @default(now())
+  updatedAt      DateTime        @updatedAt
+  purchaseOrders PurchaseOrder[]
+
+  @@map("locations")
 }
 
 model SkuManufacturer {

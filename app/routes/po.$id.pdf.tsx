@@ -3,6 +3,7 @@ import { useLoaderData, Link } from "react-router";
 import { useEffect, useRef, useState } from "react";
 import { requireRole } from "../utils/auth.server";
 import prisma from "../db.server";
+import { addressLines } from "../utils/address";
 
 export const loader = async ({ request, params }: LoaderFunctionArgs) => {
   const user = await requireRole(request, ["ADMIN"]);
@@ -18,6 +19,8 @@ export const loader = async ({ request, params }: LoaderFunctionArgs) => {
       },
       createdBy: true,
       approvedBy: true,
+      shipToLocation: true,
+      vendor: true,
     },
   });
 
@@ -112,6 +115,9 @@ export default function POPdf() {
   );
 }
 
+const money = (n: number) =>
+  n.toLocaleString("en-US", { style: "currency", currency: "USD" });
+
 function PODocument({
   po,
   totalOrdered,
@@ -121,6 +127,19 @@ function PODocument({
   totalOrdered: number;
   totalReceived: number;
 }) {
+  // Priced on what was ordered, not what has arrived: this is the order
+  // document. Lines with no unit cost contribute nothing rather than zero-ing
+  // the order out, and `anyPriced` keeps a PO that was never costed from
+  // printing a column of dashes and a $0.00 total.
+  const subtotal = po.items.reduce(
+    (sum: number, i: any) => sum + (i.unitCost ?? 0) * i.quantityOrdered,
+    0,
+  );
+  const anyPriced = po.items.some((i: any) => i.unitCost != null);
+  const tariff = po.tariffAmount || 0;
+  const shipping = po.shippingCost || 0;
+  const grandTotal = subtotal + tariff + shipping;
+
   return (
     <div className="po-document">
       {/* Header */}
@@ -135,25 +154,49 @@ function PODocument({
         </div>
       </div>
 
-      {/* PO Info Grid */}
+      {/* Addresses: who the order goes to, and where the goods are delivered. */}
       <div className="grid grid-cols-2 gap-8 mb-8">
         <div>
           <h3 className="text-sm font-semibold text-gray-500 mb-1">VENDOR</h3>
-          <p className="text-lg font-semibold">{po.vendorName.toUpperCase()}</p>
-        </div>
-        <div className="text-right">
-          <h3 className="text-sm font-semibold text-gray-500 mb-1">STATUS</h3>
           <p className="text-lg font-semibold">
-            {po.status === "SUBMITTED" && "PENDING"}
-            {po.status === "PARTIAL" && "PARTIALLY RECEIVED"}
-            {po.status === "RECEIVED" && "FULLY RECEIVED"}
-            {po.status === "APPROVED" && "APPROVED & COMPLETED"}
+            {(po.vendor?.name || po.vendorName).toUpperCase()}
           </p>
+          {addressLines(po.vendor).map((line: string, i: number) => (
+            <p key={i} className="text-sm text-gray-700 leading-snug">
+              {line}
+            </p>
+          ))}
+        </div>
+        <div>
+          <h3 className="text-sm font-semibold text-gray-500 mb-1">SHIP TO</h3>
+          {po.shipToLocation ? (
+            <>
+              <p className="text-lg font-semibold">{po.shipToLocation.name.toUpperCase()}</p>
+              {addressLines(po.shipToLocation).map((line: string, i: number) => (
+                <p key={i} className="text-sm text-gray-700 leading-snug">
+                  {line}
+                </p>
+              ))}
+            </>
+          ) : (
+            <p className="text-sm text-gray-400">—</p>
+          )}
         </div>
       </div>
 
-      {/* Dates */}
-      <div className="grid grid-cols-3 gap-4 mb-8 p-4 bg-gray-50 rounded">
+      {/* Dates + status */}
+      <div className="grid grid-cols-4 gap-4 mb-8 p-4 bg-gray-50 rounded">
+        <div>
+          <h3 className="text-xs font-semibold text-gray-500 mb-1">STATUS</h3>
+          <p className="font-medium">
+            {po.status === "SUBMITTED" && "PENDING"}
+            {po.status === "IN_ROUTE" && "IN ROUTE"}
+            {po.status === "PARTIAL" && "PARTIALLY RECEIVED"}
+            {po.status === "RECEIVED" && "FULLY RECEIVED"}
+            {po.status === "APPROVED" && "APPROVED & COMPLETED"}
+            {po.status === "CANCELLED" && "CANCELLED"}
+          </p>
+        </div>
         <div>
           <h3 className="text-xs font-semibold text-gray-500 mb-1">SUBMITTED DATE</h3>
           <p className="font-medium">
@@ -208,6 +251,8 @@ function PODocument({
             <th className="text-right py-2 text-sm font-semibold">ORDERED</th>
             <th className="text-right py-2 text-sm font-semibold">RECEIVED</th>
             <th className="text-right py-2 text-sm font-semibold">PENDING</th>
+            {anyPriced && <th className="text-right py-2 text-sm font-semibold">UNIT PRICE</th>}
+            {anyPriced && <th className="text-right py-2 text-sm font-semibold">LINE TOTAL</th>}
           </tr>
         </thead>
         <tbody>
@@ -221,6 +266,16 @@ function PODocument({
               <td className="py-3 text-sm text-right">
                 {item.quantityOrdered - item.quantityReceived}
               </td>
+              {anyPriced && (
+                <td className="py-3 text-sm text-right">
+                  {item.unitCost != null ? money(item.unitCost) : "—"}
+                </td>
+              )}
+              {anyPriced && (
+                <td className="py-3 text-sm text-right">
+                  {item.unitCost != null ? money(item.unitCost * item.quantityOrdered) : "—"}
+                </td>
+              )}
             </tr>
           ))}
         </tbody>
@@ -232,9 +287,45 @@ function PODocument({
             <td className="py-3 text-sm text-right">{totalOrdered}</td>
             <td className="py-3 text-sm text-right">{totalReceived}</td>
             <td className="py-3 text-sm text-right">{totalOrdered - totalReceived}</td>
+            {anyPriced && <td className="py-3 text-sm text-right"></td>}
+            {anyPriced && <td className="py-3 text-sm text-right">{money(subtotal)}</td>}
           </tr>
         </tfoot>
       </table>
+
+      {/* Money. Tariff and shipping are only known once the PO is received, so
+          they appear only when they have been entered. */}
+      {anyPriced && (
+        <div className="flex justify-end mb-8">
+          <div className="w-72">
+            <div className="flex justify-between py-1 text-sm">
+              <span className="text-gray-600">SUBTOTAL</span>
+              <span className="font-medium">{money(subtotal)}</span>
+            </div>
+            {tariff > 0 && (
+              <div className="flex justify-between py-1 text-sm">
+                <span className="text-gray-600">TARIFF</span>
+                <span className="font-medium">{money(tariff)}</span>
+              </div>
+            )}
+            {shipping > 0 && (
+              <div className="flex justify-between py-1 text-sm">
+                <span className="text-gray-600">SHIPPING</span>
+                <span className="font-medium">{money(shipping)}</span>
+              </div>
+            )}
+            <div className="flex justify-between py-2 mt-1 border-t-2 border-gray-800 text-base font-bold">
+              <span>TOTAL</span>
+              <span>{money(grandTotal)}</span>
+            </div>
+            {tariff === 0 && shipping === 0 && (
+              <p className="text-xs text-gray-400 mt-1 text-right">
+                Excludes tariffs and shipping
+              </p>
+            )}
+          </div>
+        </div>
+      )}
 
       {/* Notes */}
       {po.notes && (

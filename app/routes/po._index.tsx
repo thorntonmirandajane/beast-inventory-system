@@ -11,6 +11,7 @@ import { requireRole, createAuditLog } from "../utils/auth.server";
 import { Layout } from "../components/Layout";
 import prisma from "../db.server";
 import { carrierTrackingUrl } from "../utils/carriers";
+import { addressOneLine } from "../utils/address";
 
 export const loader = async ({ request }: LoaderFunctionArgs) => {
   const user = await requireRole(request, ["ADMIN"]);
@@ -39,6 +40,8 @@ export const loader = async ({ request }: LoaderFunctionArgs) => {
       },
       createdBy: true,
       approvedBy: true,
+      shipToLocation: true,
+      vendor: true,
     },
     orderBy: { submittedAt: "desc" },
     take: isMaster ? 500 : 100,
@@ -53,6 +56,18 @@ export const loader = async ({ request }: LoaderFunctionArgs) => {
       },
     },
     orderBy: { sku: "asc" },
+  });
+
+  // Our own facilities (ship-to) and the vendors a PO can be addressed to.
+  // Inactive rows are hidden from the picker but still render on an old PO,
+  // which is why the PO query above includes the relations outright.
+  const locations = await prisma.location.findMany({
+    where: { isActive: true },
+    orderBy: [{ isDefault: "desc" }, { name: "asc" }],
+  });
+  const vendors = await prisma.manufacturer.findMany({
+    where: { isActive: true },
+    orderBy: { name: "asc" },
   });
 
   const counts = {
@@ -72,7 +87,7 @@ export const loader = async ({ request }: LoaderFunctionArgs) => {
       ? { skuId: prefillSku, qty: !isNaN(prefillQty) && prefillQty > 0 ? prefillQty : 1 }
       : null;
 
-  return { user, purchaseOrders, rawSkus, counts, currentStatus: status, prefill };
+  return { user, purchaseOrders, rawSkus, locations, vendors, counts, currentStatus: status, prefill };
 };
 
 export const action = async ({ request }: ActionFunctionArgs) => {
@@ -80,9 +95,69 @@ export const action = async ({ request }: ActionFunctionArgs) => {
   const formData = await request.formData();
   const intent = formData.get("intent") as string;
 
+  if (intent === "save-location" || intent === "save-vendor") {
+    const isLocation = intent === "save-location";
+    const recordId = ((formData.get("recordId") as string) || "").trim();
+    const name = ((formData.get("name") as string) || "").trim();
+    if (!name) return { error: "A name is required." };
+
+    const fields = {
+      contactName: ((formData.get("contactName") as string) || "").trim() || null,
+      addressLine1: ((formData.get("addressLine1") as string) || "").trim() || null,
+      addressLine2: ((formData.get("addressLine2") as string) || "").trim() || null,
+      city: ((formData.get("city") as string) || "").trim() || null,
+      state: ((formData.get("state") as string) || "").trim() || null,
+      postalCode: ((formData.get("postalCode") as string) || "").trim() || null,
+      country: ((formData.get("country") as string) || "").trim() || null,
+      phone: ((formData.get("phone") as string) || "").trim() || null,
+      email: ((formData.get("email") as string) || "").trim() || null,
+    };
+
+    const table = isLocation ? prisma.location : prisma.manufacturer;
+    const clash = await (table as any).findFirst({
+      where: { name, ...(recordId ? { NOT: { id: recordId } } : {}) },
+      select: { id: true },
+    });
+    if (clash) {
+      return {
+        error: `There is already ${isLocation ? "an address" : "a vendor"} named "${name}".`,
+      };
+    }
+
+    let saved: { id: string; name: string };
+    if (recordId) {
+      saved = await (table as any).update({ where: { id: recordId }, data: { name, ...fields } });
+      // Keep the denormalised vendorName on existing POs in step with a rename.
+      // It is what the list, the PDF and the read-only brain feeds display, so
+      // leaving it stale would show two different names for one vendor.
+      if (!isLocation) {
+        await prisma.purchaseOrder.updateMany({ where: { vendorId: recordId }, data: { vendorName: name } });
+      }
+    } else {
+      saved = await (table as any).create({ data: { name, ...fields } });
+    }
+
+    await createAuditLog(
+      user.id,
+      recordId ? (isLocation ? "UPDATE_LOCATION" : "UPDATE_VENDOR") : (isLocation ? "CREATE_LOCATION" : "CREATE_VENDOR"),
+      isLocation ? "Location" : "Manufacturer",
+      saved.id,
+      { name },
+    );
+
+    return {
+      success: true,
+      message: `${name} ${recordId ? "updated" : "added"}.`,
+      savedId: saved.id,
+      savedKind: isLocation ? "location" : "vendor",
+    };
+  }
+
   if (intent === "create") {
     const estimatedArrival = formData.get("estimatedArrival") as string;
     const notes = formData.get("notes") as string;
+    const shipToLocationId = ((formData.get("shipToLocationId") as string) || "").trim() || null;
+    const vendorId = ((formData.get("vendorId") as string) || "").trim() || null;
 
     const itemsJson = formData.get("itemsJson") as string;
     const items: {
@@ -130,10 +205,19 @@ export const action = async ({ request }: ActionFunctionArgs) => {
       poNumber = `PO-${String(maxNum + 1).padStart(5, "0")}`;
     }
 
+    // vendorName is the string every existing row, list view and brain feed
+    // reads. Keep it as the chosen vendor's name, and fall back to the old
+    // placeholder rather than an empty header when no vendor is picked.
+    const vendor = vendorId
+      ? await prisma.manufacturer.findUnique({ where: { id: vendorId }, select: { id: true, name: true } })
+      : null;
+
     const po = await prisma.purchaseOrder.create({
       data: {
         poNumber,
-        vendorName: "SUPPLIER",
+        vendorName: vendor?.name || "SUPPLIER",
+        vendorId: vendor?.id ?? null,
+        shipToLocationId,
         estimatedArrival: estimatedArrival ? new Date(`${estimatedArrival}T12:00:00`) : null,
         notes: notes || null,
         createdById: user.id,
@@ -170,6 +254,8 @@ export const action = async ({ request }: ActionFunctionArgs) => {
     const poId = formData.get("poId") as string;
     const estimatedArrival = (formData.get("estimatedArrival") as string) || "";
     const notes = (formData.get("notes") as string) || "";
+    const shipToLocationId = ((formData.get("shipToLocationId") as string) || "").trim() || null;
+    const vendorId = ((formData.get("vendorId") as string) || "").trim() || null;
     const itemsJson = formData.get("itemsJson") as string;
     const items: { poItemId?: string; skuId: string; quantity: number; manufacturerId?: string | null; unitCost?: number | null; readyToShip?: number | null; productionNotes?: string | null }[] = itemsJson ? JSON.parse(itemsJson) : [];
     if (items.length === 0) return { error: "At least one item is required" };
@@ -197,12 +283,21 @@ export const action = async ({ request }: ActionFunctionArgs) => {
       }
     }
 
+    const vendor = vendorId
+      ? await prisma.manufacturer.findUnique({ where: { id: vendorId }, select: { id: true, name: true } })
+      : null;
+
     await prisma.$transaction(async (tx) => {
       await tx.purchaseOrder.update({
         where: { id: poId },
         data: {
           estimatedArrival: estimatedArrival ? new Date(`${estimatedArrival}T12:00:00`) : null,
           notes: notes || null,
+          shipToLocationId,
+          vendorId: vendor?.id ?? null,
+          // Clearing the vendor returns the header to the old placeholder
+          // rather than blanking it, so a printed PO always names someone.
+          vendorName: vendor?.name || "SUPPLIER",
         },
       });
       const removeIds = po.items.filter((i) => !keptIds.has(i.id)).map((i) => i.id);
@@ -339,7 +434,7 @@ export const action = async ({ request }: ActionFunctionArgs) => {
 type PO = Awaited<ReturnType<typeof loader>>["purchaseOrders"][number];
 
 export default function PurchaseOrders() {
-  const { user, purchaseOrders, rawSkus, counts, currentStatus, prefill } =
+  const { user, purchaseOrders, rawSkus, locations, vendors, counts, currentStatus, prefill } =
     useLoaderData<typeof loader>();
   const actionData = useActionData<typeof action>();
   const navigation = useNavigation();
@@ -349,6 +444,33 @@ export default function PurchaseOrders() {
 
   const [showCreateForm, setShowCreateForm] = useState(false);
   const [expandedPO, setExpandedPO] = useState<string | null>(null);
+
+  // Addresses on the PO being written: where it ships to (one of ours) and who
+  // it is addressed to. A new PO starts at the default facility, since nearly
+  // every PO goes to the same place and picking it every time is friction.
+  const defaultLocationId = locations.find((l) => l.isDefault)?.id || locations[0]?.id || "";
+  const [shipToLocationId, setShipToLocationId] = useState(defaultLocationId);
+  const [vendorId, setVendorId] = useState("");
+  // Which address is open for editing in the panel above the form, if any.
+  // An empty id means "adding a new one".
+  const [addressPanel, setAddressPanel] = useState<{ kind: "location" | "vendor"; id: string } | null>(null);
+
+  const selectedLocation = locations.find((l) => l.id === shipToLocationId) || null;
+  const selectedVendor = vendors.find((v) => v.id === vendorId) || null;
+  const panelRecord = addressPanel
+    ? (addressPanel.kind === "location"
+        ? locations.find((l) => l.id === addressPanel.id)
+        : vendors.find((v) => v.id === addressPanel.id)) || null
+    : null;
+
+  // After the panel saves, select what was just saved and close the panel.
+  useEffect(() => {
+    const saved = (actionData as any)?.savedId as string | undefined;
+    if (!saved) return;
+    if ((actionData as any).savedKind === "location") setShipToLocationId(saved);
+    else setVendorId(saved);
+    setAddressPanel(null);
+  }, [actionData]);
   const [editingPO, setEditingPO] = useState<{ id: string; poNumber: string; estimatedArrival: string; notes: string } | null>(null);
   const [selectedItems, setSelectedItems] = useState<{
     skuId: string;
@@ -404,6 +526,9 @@ export default function PurchaseOrders() {
   };
   const startEdit = (po: any) => {
     setEditingPO({ id: po.id, poNumber: po.poNumber, estimatedArrival: toDateInput(po.estimatedArrival), notes: po.notes || "" });
+    setShipToLocationId(po.shipToLocationId || "");
+    setVendorId(po.vendorId || "");
+    setAddressPanel(null);
     setSelectedItems(po.items.map((it: any) => ({
       skuId: it.skuId, sku: it.sku.sku, name: it.sku.name,
       quantity: it.quantityOrdered, manufacturerId: it.manufacturerId, unitCost: it.unitCost,
@@ -447,6 +572,9 @@ export default function PurchaseOrders() {
       manufacturerId: defaultManufId,
       unitCost: defaultCost,
     }]);
+    // First line sets the PO's vendor, since that is almost always who it goes
+    // to. Still a plain select afterwards, so a mixed PO can be re-pointed.
+    if (!vendorId && defaultManufId) setVendorId(defaultManufId);
     setSearchTerm("");
   };
 
@@ -478,6 +606,9 @@ export default function PurchaseOrders() {
     setSelectedItems([]);
     setSearchTerm("");
     setEditingPO(null);
+    setShipToLocationId(defaultLocationId);
+    setVendorId("");
+    setAddressPanel(null);
   };
 
   const getStatusColor = (status: string) => {
@@ -517,6 +648,15 @@ export default function PurchaseOrders() {
         <div className="alert alert-success">{actionData.message}</div>
       )}
 
+      {addressPanel && (
+        <AddressPanel
+          kind={addressPanel.kind}
+          record={panelRecord}
+          isSubmitting={isSubmitting}
+          onClose={() => setAddressPanel(null)}
+        />
+      )}
+
       {/* Create PO Form */}
       {showCreateForm && (
         <div className="card mb-6">
@@ -541,6 +681,92 @@ export default function PurchaseOrders() {
                   productionNotes: i.productionNotes ?? "",
                 })))}
               />
+
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-4 mb-4">
+                <div className="form-group mb-0">
+                  <div className="flex items-center justify-between mb-1">
+                    <label className="form-label mb-0">Ship to (our address)</label>
+                    <div className="flex gap-3 text-xs">
+                      {selectedLocation && (
+                        <button
+                          type="button"
+                          className="text-blue-600 hover:underline"
+                          onClick={() => setAddressPanel({ kind: "location", id: selectedLocation.id })}
+                        >
+                          Edit
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        className="text-blue-600 hover:underline"
+                        onClick={() => setAddressPanel({ kind: "location", id: "" })}
+                      >
+                        + Add new
+                      </button>
+                    </div>
+                  </div>
+                  <select
+                    name="shipToLocationId"
+                    value={shipToLocationId}
+                    onChange={(e) => setShipToLocationId(e.target.value)}
+                    className="form-select w-full"
+                  >
+                    <option value="">— Select —</option>
+                    {locations.map((l) => (
+                      <option key={l.id} value={l.id}>
+                        {l.name}
+                        {l.isDefault ? " (Default)" : ""}
+                      </option>
+                    ))}
+                  </select>
+                  <p className="text-xs text-gray-500 mt-1 min-h-[1rem]">
+                    {selectedLocation
+                      ? addressOneLine(selectedLocation) || "No address filled in yet — use Edit."
+                      : ""}
+                  </p>
+                </div>
+                <div className="form-group mb-0">
+                  <div className="flex items-center justify-between mb-1">
+                    <label className="form-label mb-0">Vendor</label>
+                    <div className="flex gap-3 text-xs">
+                      {selectedVendor && (
+                        <button
+                          type="button"
+                          className="text-blue-600 hover:underline"
+                          onClick={() => setAddressPanel({ kind: "vendor", id: selectedVendor.id })}
+                        >
+                          Edit address
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        className="text-blue-600 hover:underline"
+                        onClick={() => setAddressPanel({ kind: "vendor", id: "" })}
+                      >
+                        + Add new
+                      </button>
+                    </div>
+                  </div>
+                  <select
+                    name="vendorId"
+                    value={vendorId}
+                    onChange={(e) => setVendorId(e.target.value)}
+                    className="form-select w-full"
+                  >
+                    <option value="">— Select —</option>
+                    {vendors.map((v) => (
+                      <option key={v.id} value={v.id}>
+                        {v.name}
+                      </option>
+                    ))}
+                  </select>
+                  <p className="text-xs text-gray-500 mt-1 min-h-[1rem]">
+                    {selectedVendor
+                      ? addressOneLine(selectedVendor) || "No address filled in yet — use Edit address."
+                      : ""}
+                  </p>
+                </div>
+              </div>
 
               <div className="grid grid-cols-1 md:grid-cols-3 gap-4 mb-6">
                 <div className="form-group mb-0">
@@ -902,6 +1128,35 @@ export default function PurchaseOrders() {
 
                     {isExpanded && (
                       <div className="mt-4 pt-4 border-t">
+                        <div className="grid grid-cols-1 md:grid-cols-2 gap-4 mb-4 text-sm">
+                          <div>
+                            <div className="text-xs font-semibold text-gray-500 uppercase">Ship to</div>
+                            {po.shipToLocation ? (
+                              <>
+                                <div className="font-medium">{po.shipToLocation.name}</div>
+                                <div className="text-gray-600">
+                                  {addressOneLine(po.shipToLocation) || "No address on file"}
+                                </div>
+                              </>
+                            ) : (
+                              <div className="text-gray-400">Not set</div>
+                            )}
+                          </div>
+                          <div>
+                            <div className="text-xs font-semibold text-gray-500 uppercase">Vendor</div>
+                            {po.vendor ? (
+                              <>
+                                <div className="font-medium">{po.vendor.name}</div>
+                                <div className="text-gray-600">
+                                  {addressOneLine(po.vendor) || "No address on file"}
+                                </div>
+                              </>
+                            ) : (
+                              <div className="text-gray-400">Not set</div>
+                            )}
+                          </div>
+                        </div>
+
                         <table className="data-table mb-4">
                           <thead>
                             <tr>
@@ -1512,6 +1767,120 @@ function MasterPOView({
             })}
           </tbody>
         </table>
+      </div>
+    </div>
+  );
+}
+
+/**
+ * Add or edit one address — either one of our facilities (the ship-to) or a
+ * vendor. Rendered as a sibling card above the PO form rather than inside it,
+ * because a form cannot be nested in another form and this needs its own
+ * submit. React Router revalidates after the POST without remounting, so the
+ * half-written PO in the form above survives saving an address.
+ */
+function AddressPanel({
+  kind,
+  record,
+  isSubmitting,
+  onClose,
+}: {
+  kind: "location" | "vendor";
+  record: any | null;
+  isSubmitting: boolean;
+  onClose: () => void;
+}) {
+  const isLocation = kind === "location";
+  const noun = isLocation ? "address" : "vendor";
+
+  return (
+    <div className="card mb-6 border border-blue-300">
+      <div className="card-header flex items-center justify-between">
+        <h2 className="card-title">
+          {record ? `Edit ${noun}: ${record.name}` : `New ${isLocation ? "ship-to address" : "vendor"}`}
+        </h2>
+        <button type="button" onClick={onClose} className="text-sm text-gray-500 hover:text-gray-700">
+          Close
+        </button>
+      </div>
+      <div className="card-body">
+        <Form method="post" key={`${kind}-${record?.id || "new"}`}>
+          <input type="hidden" name="intent" value={isLocation ? "save-location" : "save-vendor"} />
+          <input type="hidden" name="recordId" value={record?.id || ""} />
+
+          <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+            <div className="form-group mb-0 md:col-span-2">
+              <label className="form-label">{isLocation ? "Location name" : "Vendor name"}</label>
+              <input
+                type="text"
+                name="name"
+                required
+                className="form-input"
+                defaultValue={record?.name || ""}
+                placeholder={isLocation ? "e.g. Gallatin" : "e.g. Acme Metals"}
+              />
+            </div>
+            <div className="form-group mb-0">
+              <label className="form-label">Attention / contact</label>
+              <input type="text" name="contactName" className="form-input" defaultValue={record?.contactName || ""} />
+            </div>
+
+            <div className="form-group mb-0 md:col-span-2">
+              <label className="form-label">Street address</label>
+              <input
+                type="text"
+                name="addressLine1"
+                className="form-input"
+                defaultValue={record?.addressLine1 || ""}
+                placeholder="895 Industrial Pkwy"
+              />
+            </div>
+            <div className="form-group mb-0">
+              <label className="form-label">Suite / unit</label>
+              <input type="text" name="addressLine2" className="form-input" defaultValue={record?.addressLine2 || ""} />
+            </div>
+
+            <div className="form-group mb-0">
+              <label className="form-label">City</label>
+              <input type="text" name="city" className="form-input" defaultValue={record?.city || ""} />
+            </div>
+            <div className="form-group mb-0">
+              <label className="form-label">State</label>
+              <input type="text" name="state" className="form-input" defaultValue={record?.state || ""} />
+            </div>
+            <div className="form-group mb-0">
+              <label className="form-label">ZIP</label>
+              <input type="text" name="postalCode" className="form-input" defaultValue={record?.postalCode || ""} />
+            </div>
+
+            <div className="form-group mb-0">
+              <label className="form-label">Country</label>
+              <input
+                type="text"
+                name="country"
+                className="form-input"
+                defaultValue={record?.country ?? "United States"}
+              />
+            </div>
+            <div className="form-group mb-0">
+              <label className="form-label">Phone</label>
+              <input type="text" name="phone" className="form-input" defaultValue={record?.phone || ""} />
+            </div>
+            <div className="form-group mb-0">
+              <label className="form-label">Email</label>
+              <input type="email" name="email" className="form-input" defaultValue={record?.email || ""} />
+            </div>
+          </div>
+
+          <div className="mt-4 flex gap-2">
+            <button type="submit" className="btn btn-primary" disabled={isSubmitting}>
+              {record ? "Save changes" : `Add ${noun}`}
+            </button>
+            <button type="button" onClick={onClose} className="btn btn-secondary">
+              Cancel
+            </button>
+          </div>
+        </Form>
       </div>
     </div>
   );
