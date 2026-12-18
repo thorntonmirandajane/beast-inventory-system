@@ -57,6 +57,7 @@ export const action = async ({ request }: ActionFunctionArgs) => {
     const payRate = payRateStr ? parseFloat(payRateStr) : null;
     const canLogTime = formData.get("canLogTime") === "on";
     const showOnSchedule = formData.get("showOnSchedule") === "on";
+    const notifyOnPOReview = formData.get("notifyOnPOReview") === "on";
 
     const newUser = await prisma.user.create({
       data: {
@@ -68,6 +69,7 @@ export const action = async ({ request }: ActionFunctionArgs) => {
         payRate,
         canLogTime,
         showOnSchedule,
+        notifyOnPOReview,
       },
     });
 
@@ -91,6 +93,7 @@ export const action = async ({ request }: ActionFunctionArgs) => {
     const payRate = payRateStr ? parseFloat(payRateStr) : null;
     const canLogTime = formData.get("canLogTime") === "on";
     const showOnSchedule = formData.get("showOnSchedule") === "on";
+    const notifyOnPOReview = formData.get("notifyOnPOReview") === "on";
     const emailInput = ((formData.get("email") as string) || "").trim().toLowerCase();
 
     const data: {
@@ -99,8 +102,9 @@ export const action = async ({ request }: ActionFunctionArgs) => {
       payRate: number | null;
       canLogTime: boolean;
       showOnSchedule: boolean;
+      notifyOnPOReview: boolean;
       email?: string;
-    } = { role, isActive, payRate, canLogTime, showOnSchedule };
+    } = { role, isActive, payRate, canLogTime, showOnSchedule, notifyOnPOReview };
 
     // Allow changing the login/email later (e.g. a worker provides a real
     // email). Blank is ignored so we never wipe the login identifier.
@@ -272,6 +276,12 @@ export default function Users() {
                   Shows on schedule
                 </label>
               </div>
+              <div className="form-group mb-0 flex items-end">
+                <label className="flex items-center gap-2 text-sm" title="Gets a notification whenever a purchase order is written and needs approving. Approving itself is open to any admin.">
+                  <input type="checkbox" name="notifyOnPOReview" />
+                  Notify about new POs
+                </label>
+              </div>
             </div>
             <div className="mt-4">
               <button
@@ -387,6 +397,10 @@ export default function Users() {
                           >
                             <input type="checkbox" name="showOnSchedule" defaultChecked={u.showOnSchedule} />
                             On schedule
+                          </label>
+                          <label className="flex items-center gap-2 text-sm" title="Gets a notification whenever a purchase order needs approving">
+                            <input type="checkbox" name="notifyOnPOReview" defaultChecked={u.notifyOnPOReview} />
+                            Notify about new POs
                           </label>
                           <button
                             type="submit"

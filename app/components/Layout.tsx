@@ -1,5 +1,5 @@
-import { Link, useLocation, Form } from "react-router";
-import { useState } from "react";
+import { Link, useLocation, Form, useFetcher } from "react-router";
+import { useEffect, useState } from "react";
 import type { AuthUser } from "../utils/auth.server";
 
 interface LayoutProps {
@@ -10,6 +10,19 @@ interface LayoutProps {
 export function Layout({ user, children }: LayoutProps) {
   const location = useLocation();
   const [isMobileMenuOpen, setIsMobileMenuOpen] = useState(false);
+
+  // Unread notifications and POs waiting on approval, for the nav badges.
+  // Loaded from a small endpoint rather than threaded through every route's
+  // loader. Re-fetched on navigation so approving a PO clears the badge
+  // without a refresh.
+  const counts = useFetcher<{ unread: number; posInReview: number }>();
+  const countsLoad = counts.load;
+  useEffect(() => {
+    if (user.role !== "ADMIN") return;
+    countsLoad("/api/notification-count");
+  }, [user.role, location.pathname, countsLoad]);
+  const unread = counts.data?.unread ?? 0;
+  const posInReview = counts.data?.posInReview ?? 0;
 
   const isActive = (path: string) => {
     if (path === "/") {
@@ -92,6 +105,7 @@ export function Layout({ user, children }: LayoutProps) {
                     <path strokeLinecap="round" strokeLinejoin="round" d="M9 12h3.75M9 15h3.75M9 18h3.75m3 .75H18a2.25 2.25 0 002.25-2.25V6.108c0-1.135-.845-2.098-1.976-2.192a48.424 48.424 0 00-1.123-.08m-5.801 0c-.065.21-.1.433-.1.664 0 .414.336.75.75.75h4.5a.75.75 0 00.75-.75 2.25 2.25 0 00-.1-.664m-5.8 0A2.251 2.251 0 0113.5 2.25H15c1.012 0 1.867.668 2.15 1.586m-5.8 0c-.376.023-.75.05-1.124.08C9.095 4.01 8.25 4.973 8.25 6.108V8.25m0 0H4.875c-.621 0-1.125.504-1.125 1.125v11.25c0 .621.504 1.125 1.125 1.125h9.75c.621 0 1.125-.504 1.125-1.125V9.375c0-.621-.504-1.125-1.125-1.125H8.25zM6.75 12h.008v.008H6.75V12zm0 3h.008v.008H6.75V15zm0 3h.008v.008H6.75V18z" />
                   </svg>
                   PURCHASE ORDERS
+                  {posInReview > 0 && <span className="nav-badge">{posInReview}</span>}
                 </Link>
                 )}
                 <Link to="/inventory" onClick={closeMobileMenu} className={`nav-link ${isActive("/inventory") ? "active" : ""}`}>
@@ -356,6 +370,7 @@ export function Layout({ user, children }: LayoutProps) {
                   <path strokeLinecap="round" strokeLinejoin="round" d="M14.857 17.082a23.848 23.848 0 005.454-1.31A8.967 8.967 0 0118 9.75v-.7V9A6 6 0 006 9v.75a8.967 8.967 0 01-2.312 6.022c1.733.64 3.56 1.085 5.455 1.31m5.714 0a24.255 24.255 0 01-5.714 0m5.714 0a3 3 0 11-5.714 0" />
                 </svg>
                 NOTIFICATIONS
+                {unread > 0 && <span className="nav-badge">{unread}</span>}
               </Link>
               <Link to="/audit-log" onClick={closeMobileMenu} className={`nav-link ${isActive("/audit-log") ? "active" : ""}`}>
                 <svg fill="none" viewBox="0 0 24 24" strokeWidth={1.5} stroke="currentColor">

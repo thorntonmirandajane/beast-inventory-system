@@ -4,6 +4,7 @@ import { useEffect, useRef, useState } from "react";
 import { requireRole } from "../utils/auth.server";
 import prisma from "../db.server";
 import { addressLines } from "../utils/address";
+import { poStatusLongLabel } from "../utils/po-status";
 
 export const loader = async ({ request, params }: LoaderFunctionArgs) => {
   const user = await requireRole(request, ["ADMIN"]);
@@ -40,21 +41,6 @@ export default function POPdf() {
 
   const handlePrint = () => {
     window.print();
-  };
-
-  const getStatusText = (status: string) => {
-    switch (status) {
-      case "SUBMITTED":
-        return "PENDING";
-      case "PARTIAL":
-        return "PARTIALLY RECEIVED";
-      case "RECEIVED":
-        return "FULLY RECEIVED";
-      case "APPROVED":
-        return "APPROVED & COMPLETED";
-      default:
-        return status;
-    }
   };
 
   return (
@@ -154,6 +140,15 @@ function PODocument({
         </div>
       </div>
 
+      {(po.status === "IN_REVIEW" || po.status === "READY_TO_SEND") && (
+        <div className="mb-6 p-3 border-2 border-gray-800 text-center">
+          <p className="font-bold tracking-wider">
+            {po.status === "IN_REVIEW" ? "DRAFT — NOT APPROVED" : "DRAFT — APPROVED, NOT YET SENT"}
+          </p>
+          <p className="text-xs text-gray-600">This is not a placed order.</p>
+        </div>
+      )}
+
       {/* Addresses: who the order goes to, and where the goods are delivered. */}
       <div className="grid grid-cols-2 gap-8 mb-8">
         <div>
@@ -188,19 +183,12 @@ function PODocument({
       <div className="grid grid-cols-4 gap-4 mb-8 p-4 bg-gray-50 rounded">
         <div>
           <h3 className="text-xs font-semibold text-gray-500 mb-1">STATUS</h3>
-          <p className="font-medium">
-            {po.status === "SUBMITTED" && "PENDING"}
-            {po.status === "IN_ROUTE" && "IN ROUTE"}
-            {po.status === "PARTIAL" && "PARTIALLY RECEIVED"}
-            {po.status === "RECEIVED" && "FULLY RECEIVED"}
-            {po.status === "APPROVED" && "APPROVED & COMPLETED"}
-            {po.status === "CANCELLED" && "CANCELLED"}
-          </p>
+          <p className="font-medium">{poStatusLongLabel(po.status)}</p>
         </div>
         <div>
-          <h3 className="text-xs font-semibold text-gray-500 mb-1">SUBMITTED DATE</h3>
+          <h3 className="text-xs font-semibold text-gray-500 mb-1">ORDER DATE</h3>
           <p className="font-medium">
-            {new Date(po.submittedAt).toLocaleDateString("en-US", {
+            {new Date(po.sentToVendorAt || po.submittedAt).toLocaleDateString("en-US", {
               year: "numeric",
               month: "long",
               day: "numeric",

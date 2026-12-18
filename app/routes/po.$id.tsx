@@ -15,6 +15,9 @@ import prisma from "../db.server";
 import { addInventory } from "../utils/inventory.server";
 import { CARRIERS, carrierTrackingUrl } from "../utils/carriers";
 import { addressLines } from "../utils/address";
+import { poStatusColor, poStatusLabel } from "../utils/po-status";
+import { approvePOReview, markPOSentToVendor } from "../utils/po-workflow.server";
+import type { POActionResult } from "../utils/po-workflow.server";
 import { ImageUpload } from "../components/ImageUpload";
 import { MultiImageUpload } from "../components/MultiImageUpload";
 
@@ -43,6 +46,8 @@ export const loader = async ({ request, params }: LoaderFunctionArgs) => {
       approvedBy: true,
       shipToLocation: true,
       vendor: true,
+      reviewApprovedBy: true,
+      sentToVendorBy: true,
     },
   });
 
@@ -58,6 +63,14 @@ export const action = async ({ request, params }: ActionFunctionArgs) => {
 
   const formData = await request.formData();
   const intent = formData.get("intent") as string;
+
+  if (intent === "approve-review") {
+    return approvePOReview(poId, user);
+  }
+
+  if (intent === "mark-sent") {
+    return markPOSentToVendor(poId, user);
+  }
 
   if (intent === "split-po") {
     const splitsJson = formData.get("splitsJson") as string;
@@ -151,7 +164,8 @@ export const action = async ({ request, params }: ActionFunctionArgs) => {
       splits: valid,
     });
 
-    return { success: true, message: `Split into ${childPoNumber}`, childId: child.id };
+    const split: POActionResult = { success: true, message: `Split into ${childPoNumber}`, childId: child.id };
+    return split;
   }
 
   if (intent === "mark-in-route") {
@@ -235,7 +249,8 @@ export const action = async ({ request, params }: ActionFunctionArgs) => {
       trackingNumber,
       routes: valid,
     });
-    return { success: true, message: `${childPoNumber} split off and marked in route${trackingNumber ? ` (tracking ${trackingNumber})` : ""}.`, childId: child.id };
+    const routed: POActionResult = { success: true, message: `${childPoNumber} split off and marked in route${trackingNumber ? ` (tracking ${trackingNumber})` : ""}.`, childId: child.id };
+    return routed;
   }
 
   if (intent === "receive") {
@@ -450,17 +465,7 @@ export const action = async ({ request, params }: ActionFunctionArgs) => {
   return { error: "Invalid action" };
 };
 
-function getStatusColor(status: string) {
-  switch (status) {
-    case "SUBMITTED": return "bg-yellow-100 text-yellow-800";
-    case "IN_ROUTE": return "bg-indigo-100 text-indigo-800";
-    case "PARTIAL": return "bg-orange-100 text-orange-800";
-    case "RECEIVED": return "bg-blue-100 text-blue-800";
-    case "APPROVED": return "bg-green-100 text-green-800";
-    case "CANCELLED": return "bg-red-100 text-red-800";
-    default: return "bg-gray-100 text-gray-800";
-  }
-}
+const getStatusColor = poStatusColor;
 
 export default function POShow() {
   const { user, po } = useLoaderData<typeof loader>();
@@ -625,7 +630,7 @@ export default function POShow() {
           </div>
           <h1 className="page-title font-mono">{po.poNumber}</h1>
           <div className="flex items-center gap-2 mt-1 flex-wrap">
-            <span className={`badge ${getStatusColor(po.status)}`}>{po.status}</span>
+            <span className={`badge ${getStatusColor(po.status)}`}>{poStatusLabel(po.status)}</span>
             {po.status === "IN_ROUTE" && po.trackingNumber && (
               <span className="text-sm text-gray-600">
                 {po.carrier ? `${po.carrier}: ` : "Tracking: "}
@@ -653,6 +658,27 @@ export default function POShow() {
         </div>
         <div className="flex gap-2 flex-wrap">
           <Link to={`/po/${po.id}/pdf`} className="btn btn-ghost">View PDF</Link>
+          {po.status === "IN_REVIEW" && (
+            <Form method="post">
+              <input type="hidden" name="intent" value="approve-review" />
+              <button type="submit" className="btn btn-primary" disabled={isSubmitting}>
+                ✓ Approve
+              </button>
+            </Form>
+          )}
+          {po.status === "READY_TO_SEND" && (
+            <Form
+              method="post"
+              onSubmit={(e) => {
+                if (!confirm(`Mark ${po.poNumber} as sent to ${po.vendorName}?`)) e.preventDefault();
+              }}
+            >
+              <input type="hidden" name="intent" value="mark-sent" />
+              <button type="submit" className="btn btn-primary" disabled={isSubmitting}>
+                Sent to vendor
+              </button>
+            </Form>
+          )}
           {canRoute && (
             <button
               type="button"
@@ -704,6 +730,23 @@ export default function POShow() {
       {actionData?.error && <div className="alert alert-error">{actionData.error}</div>}
       {actionData?.success && <div className="alert alert-success">{actionData.message}</div>}
 
+      {po.status === "IN_REVIEW" && (
+        <div className="alert alert-warning">
+          This PO is waiting on approval. It has not gone to the vendor, so it does not
+          count as incoming stock anywhere yet.
+        </div>
+      )}
+      {po.status === "READY_TO_SEND" && (
+        <div className="alert alert-info">
+          Approved
+          {po.reviewApprovedBy
+            ? ` by ${po.reviewApprovedBy.firstName} ${po.reviewApprovedBy.lastName}`
+            : ""}
+          . Send it to the vendor, then press <strong>Sent to vendor</strong> so the rest of
+          the system counts it as on order.
+        </div>
+      )}
+
       {/* Addresses. Edited on the PO list (Edit on an open PO); shown here and
           on the PDF. */}
       <div className="card mb-6">
@@ -741,12 +784,34 @@ export default function POShow() {
       <div className="card mb-6">
         <div className="card-body grid grid-cols-2 md:grid-cols-4 gap-4 text-sm">
           <div>
-            <div className="text-gray-500">Submitted</div>
+            <div className="text-gray-500">Created</div>
             <div>{new Date(po.submittedAt).toLocaleDateString()}</div>
             <div className="text-xs text-gray-400">
               by {po.createdBy.firstName} {po.createdBy.lastName}
             </div>
           </div>
+          {po.reviewApprovedAt && (
+            <div>
+              <div className="text-gray-500">Approved to order</div>
+              <div>{new Date(po.reviewApprovedAt).toLocaleDateString()}</div>
+              {po.reviewApprovedBy && (
+                <div className="text-xs text-gray-400">
+                  by {po.reviewApprovedBy.firstName} {po.reviewApprovedBy.lastName}
+                </div>
+              )}
+            </div>
+          )}
+          {po.sentToVendorAt && (
+            <div>
+              <div className="text-gray-500">Sent to vendor</div>
+              <div>{new Date(po.sentToVendorAt).toLocaleDateString()}</div>
+              {po.sentToVendorBy && (
+                <div className="text-xs text-gray-400">
+                  by {po.sentToVendorBy.firstName} {po.sentToVendorBy.lastName}
+                </div>
+              )}
+            </div>
+          )}
           {po.estimatedArrival && (
             <div>
               <div className="text-gray-500">ETA</div>

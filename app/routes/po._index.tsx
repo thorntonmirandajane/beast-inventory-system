@@ -12,6 +12,9 @@ import { Layout } from "../components/Layout";
 import prisma from "../db.server";
 import { carrierTrackingUrl } from "../utils/carriers";
 import { addressOneLine } from "../utils/address";
+import { poStatusColor, poStatusLabel, isPreSend } from "../utils/po-status";
+import { approvePOReview, markPOSentToVendor, notifyPONeedsApproval } from "../utils/po-workflow.server";
+import type { POActionResult } from "../utils/po-workflow.server";
 
 export const loader = async ({ request }: LoaderFunctionArgs) => {
   const user = await requireRole(request, ["ADMIN"]);
@@ -72,6 +75,8 @@ export const loader = async ({ request }: LoaderFunctionArgs) => {
 
   const counts = {
     all: await prisma.purchaseOrder.count(),
+    inReview: await prisma.purchaseOrder.count({ where: { status: "IN_REVIEW" } }),
+    readyToSend: await prisma.purchaseOrder.count({ where: { status: "READY_TO_SEND" } }),
     submitted: await prisma.purchaseOrder.count({ where: { status: "SUBMITTED" } }),
     inRoute: await prisma.purchaseOrder.count({ where: { status: "IN_ROUTE" } }),
     partial: await prisma.purchaseOrder.count({ where: { status: "PARTIAL" } }),
@@ -94,6 +99,14 @@ export const action = async ({ request }: ActionFunctionArgs) => {
   const user = await requireRole(request, ["ADMIN"]);
   const formData = await request.formData();
   const intent = formData.get("intent") as string;
+
+  if (intent === "approve-review") {
+    return approvePOReview(formData.get("poId") as string, user);
+  }
+
+  if (intent === "mark-sent") {
+    return markPOSentToVendor(formData.get("poId") as string, user);
+  }
 
   if (intent === "save-location" || intent === "save-vendor") {
     const isLocation = intent === "save-location";
@@ -145,12 +158,13 @@ export const action = async ({ request }: ActionFunctionArgs) => {
       { name },
     );
 
-    return {
+    const result: POActionResult = {
       success: true,
       message: `${name} ${recordId ? "updated" : "added"}.`,
       savedId: saved.id,
       savedKind: isLocation ? "location" : "vendor",
     };
+    return result;
   }
 
   if (intent === "create") {
@@ -247,7 +261,19 @@ export const action = async ({ request }: ActionFunctionArgs) => {
       itemCount: items.length,
     });
 
-    return { success: true, message: `${poNumber} created with ${items.length} item(s)` };
+    // Every PO starts in review, whoever wrote it, so the approval trail is
+    // complete. `status` is left to the column default (IN_REVIEW).
+    const notified = await notifyPONeedsApproval(
+      { id: po.id, poNumber, vendorName: po.vendorName },
+      user,
+    );
+
+    return {
+      success: true,
+      message:
+        `${poNumber} created with ${items.length} item(s) and sent for approval` +
+        (notified > 0 ? "." : " — nobody is set to be notified, so tell an approver yourself."),
+    };
   }
 
   if (intent === "edit") {
@@ -287,6 +313,11 @@ export const action = async ({ request }: ActionFunctionArgs) => {
       ? await prisma.manufacturer.findUnique({ where: { id: vendorId }, select: { id: true, name: true } })
       : null;
 
+    // Changing the contents of an approved PO voids the approval: an approval
+    // that does not bind to what was approved is worth nothing. It goes back
+    // into review and the approvers are told why.
+    const wasApproved = po.status === "READY_TO_SEND";
+
     await prisma.$transaction(async (tx) => {
       await tx.purchaseOrder.update({
         where: { id: poId },
@@ -298,6 +329,9 @@ export const action = async ({ request }: ActionFunctionArgs) => {
           // Clearing the vendor returns the header to the old placeholder
           // rather than blanking it, so a printed PO always names someone.
           vendorName: vendor?.name || "SUPPLIER",
+          ...(wasApproved
+            ? { status: "IN_REVIEW" as const, reviewApprovedById: null, reviewApprovedAt: null }
+            : {}),
         },
       });
       const removeIds = po.items.filter((i) => !keptIds.has(i.id)).map((i) => i.id);
@@ -322,6 +356,18 @@ export const action = async ({ request }: ActionFunctionArgs) => {
     }, { timeout: 60000, maxWait: 10000 });
 
     await createAuditLog(user.id, "EDIT_PO", "PurchaseOrder", poId, { poNumber: po.poNumber, itemCount: items.length });
+
+    if (wasApproved) {
+      await notifyPONeedsApproval(
+        { id: poId, poNumber: po.poNumber, vendorName: vendor?.name || po.vendorName },
+        user,
+        { reason: "edited" },
+      );
+      return {
+        success: true,
+        message: `${po.poNumber} updated. It was already approved, so it has gone back into review.`,
+      };
+    }
     return { success: true, message: `${po.poNumber} updated.` };
   }
 
@@ -390,7 +436,9 @@ export const action = async ({ request }: ActionFunctionArgs) => {
 
     const po = await prisma.purchaseOrder.findUnique({ where: { id: poId } });
     if (!po) return { error: "PO not found" };
-    if (po.status !== "SUBMITTED") return { error: "Can only edit submitted POs" };
+    if (!isPreSend(po.status) && po.status !== "SUBMITTED") {
+      return { error: "A PO can only be changed before it has been sent to the vendor." };
+    }
 
     await prisma.pOItem.update({
       where: { id: itemId },
@@ -414,7 +462,9 @@ export const action = async ({ request }: ActionFunctionArgs) => {
       include: { items: true },
     });
     if (!po) return { error: "PO not found" };
-    if (po.status !== "SUBMITTED") return { error: "Can only edit submitted POs" };
+    if (!isPreSend(po.status) && po.status !== "SUBMITTED") {
+      return { error: "A PO can only be changed before it has been sent to the vendor." };
+    }
     if (po.items.length <= 1) {
       return { error: "Cannot delete the only item — delete the entire PO instead" };
     }
@@ -542,6 +592,8 @@ export default function PurchaseOrders() {
 
   const tabs = [
     { id: "all", label: "All", count: counts.all },
+    { id: "in_review", label: "In Review", count: counts.inReview },
+    { id: "ready_to_send", label: "Approved", count: counts.readyToSend },
     { id: "submitted", label: "Submitted", count: counts.submitted },
     { id: "in_route", label: "In Route", count: counts.inRoute },
     { id: "received", label: "Received", count: counts.received },
@@ -611,17 +663,7 @@ export default function PurchaseOrders() {
     setAddressPanel(null);
   };
 
-  const getStatusColor = (status: string) => {
-    switch (status) {
-      case "SUBMITTED": return "bg-yellow-100 text-yellow-800";
-    case "IN_ROUTE": return "bg-indigo-100 text-indigo-800";
-      case "PARTIAL": return "bg-orange-100 text-orange-800";
-      case "RECEIVED": return "bg-blue-100 text-blue-800";
-      case "APPROVED": return "bg-green-100 text-green-800";
-      case "CANCELLED": return "bg-red-100 text-red-800";
-      default: return "bg-gray-100 text-gray-800";
-    }
-  };
+  const getStatusColor = poStatusColor;
 
   return (
     <Layout user={user}>
@@ -1048,7 +1090,7 @@ export default function PurchaseOrders() {
                           </div>
                         </div>
                         <span className={`badge ${getStatusColor(po.status)}`}>
-                          {po.status}
+                          {poStatusLabel(po.status)}
                         </span>
                         {po.parentPO && (
                           <span className="badge bg-purple-100 text-purple-800">Child</span>
@@ -1089,6 +1131,30 @@ export default function PurchaseOrders() {
                               <div className="font-mono text-xs">{po.trackingNumber}</div>
                             )}
                           </div>
+                        )}
+                        {po.status === "IN_REVIEW" && (
+                          <Form method="post" onClick={(e) => e.stopPropagation()}>
+                            <input type="hidden" name="intent" value="approve-review" />
+                            <input type="hidden" name="poId" value={po.id} />
+                            <button type="submit" className="btn btn-primary btn-sm whitespace-nowrap" disabled={isSubmitting}>
+                              ✓ Approve
+                            </button>
+                          </Form>
+                        )}
+                        {po.status === "READY_TO_SEND" && (
+                          <Form
+                            method="post"
+                            onClick={(e) => e.stopPropagation()}
+                            onSubmit={(e) => {
+                              if (!confirm(`Mark ${po.poNumber} as sent to ${po.vendorName}?`)) e.preventDefault();
+                            }}
+                          >
+                            <input type="hidden" name="intent" value="mark-sent" />
+                            <input type="hidden" name="poId" value={po.id} />
+                            <button type="submit" className="btn btn-primary btn-sm whitespace-nowrap" disabled={isSubmitting}>
+                              Sent to vendor
+                            </button>
+                          </Form>
                         )}
                         {po.status === "SUBMITTED" && totalOrdered > 0 && (
                           <Link
@@ -1167,7 +1233,7 @@ export default function PurchaseOrders() {
                               <th className="text-right">Ready to ship</th>
                               <th className="text-right">In production</th>
                               <th className="text-right">$/unit</th>
-                              {po.status === "SUBMITTED" && <th className="text-right">Actions</th>}
+                              {isPreSend(po.status) && <th className="text-right">Actions</th>}
                             </tr>
                           </thead>
                           <tbody>
@@ -1181,7 +1247,7 @@ export default function PurchaseOrders() {
                                   )}
                                 </td>
                                 <td className="text-right">
-                                  {po.status === "SUBMITTED" ? (
+                                  {isPreSend(po.status) ? (
                                     <Form method="post" className="inline-flex items-center gap-1">
                                       <input type="hidden" name="intent" value="edit-item" />
                                       <input type="hidden" name="poId" value={po.id} />
@@ -1215,7 +1281,7 @@ export default function PurchaseOrders() {
                                 <td className="text-right">
                                   {item.unitCost != null ? `$${item.unitCost.toFixed(2)}` : <span className="text-gray-400">—</span>}
                                 </td>
-                                {po.status === "SUBMITTED" && (
+                                {isPreSend(po.status) && (
                                   <td className="text-right">
                                     {po.items.length > 1 && (
                                       <Form method="post" className="inline" onSubmit={(e) => {

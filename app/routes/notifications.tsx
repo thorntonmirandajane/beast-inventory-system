@@ -12,13 +12,18 @@ export const loader = async ({ request }: LoaderFunctionArgs) => {
     throw new Response("Unauthorized", { status: 403 });
   }
 
+  // A null recipient is the shared admin feed, which is what every
+  // notification was before notifications could be addressed to one person.
+  const mine = { OR: [{ recipientId: null }, { recipientId: user.id }] };
+
   const notifications = await prisma.notification.findMany({
+    where: mine,
     orderBy: { createdAt: "desc" },
     take: 100,
   });
 
   const unreadCount = await prisma.notification.count({
-    where: { isRead: false },
+    where: { ...mine, isRead: false },
   });
 
   const pendingScheduleRequests = await prisma.scheduleRequest.count({
@@ -51,7 +56,9 @@ export const action = async ({ request }: ActionFunctionArgs) => {
 
   if (intent === "mark-all-read") {
     await prisma.notification.updateMany({
-      where: { isRead: false },
+      // Only what this admin can actually see, so one person clearing their
+      // list does not silently clear someone else's.
+      where: { isRead: false, OR: [{ recipientId: null }, { recipientId: user.id }] },
       data: { isRead: true },
     });
 
@@ -85,6 +92,12 @@ export default function Notifications() {
 
   const getNotificationIcon = (type: string) => {
     switch (type) {
+      case "PO_NEEDS_APPROVAL":
+        return (
+          <svg className="w-5 h-5 text-amber-600" fill="none" viewBox="0 0 24 24" strokeWidth={1.5} stroke="currentColor">
+            <path strokeLinecap="round" strokeLinejoin="round" d="M9 12h3.75M9 15h3.75M9 18h3.75m3 .75H18a2.25 2.25 0 002.25-2.25V6.108c0-1.135-.845-2.098-1.976-2.192a48.424 48.424 0 00-1.123-.08m-5.801 0A2.25 2.25 0 0013.5 2.25H12a2.25 2.25 0 00-2.25 2.25v.75m0 0H5.25A2.25 2.25 0 003 7.5v11.25A2.25 2.25 0 005.25 21h3.75" />
+          </svg>
+        );
       case "LATE_CLOCK_IN":
         return (
           <svg className="w-5 h-5 text-yellow-600" fill="none" viewBox="0 0 24 24" strokeWidth={1.5} stroke="currentColor">
@@ -192,6 +205,14 @@ export default function Notifications() {
                     <p className="text-sm font-medium text-gray-900">
                       {notification.message}
                     </p>
+                    {metadata?.poId && (
+                      <Link
+                        to={`/po/${metadata.poId}`}
+                        className="mt-1 inline-block text-xs font-medium text-blue-600 hover:underline"
+                      >
+                        Open {metadata.poNumber || "the PO"} →
+                      </Link>
+                    )}
                     {metadata && (
                       <div className="mt-1 text-xs text-gray-500">
                         {metadata.scheduledTime && (

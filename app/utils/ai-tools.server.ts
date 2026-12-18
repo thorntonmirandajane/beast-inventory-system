@@ -242,11 +242,11 @@ export const AI_TOOLS: Anthropic.Tool[] = [
   {
     name: "get_purchase_orders",
     description:
-      "Purchase orders — what is on order from vendors, what is still outstanding, and when it is expected. Statuses: SUBMITTED, IN_ROUTE, PARTIAL, RECEIVED, APPROVED, CANCELLED. Use open_only for incoming supply.",
+      "Purchase orders — what is on order from vendors, what is still outstanding, and when it is expected. Statuses: IN_REVIEW (written, awaiting approval), READY_TO_SEND (approved, not yet sent), SUBMITTED (sent to the vendor), IN_ROUTE, PARTIAL, RECEIVED, APPROVED, CANCELLED. A PO only counts as incoming supply from SUBMITTED onwards. Use open_only for incoming supply.",
     input_schema: {
       type: "object",
       properties: {
-        status: { type: "string", enum: ["SUBMITTED", "IN_ROUTE", "PARTIAL", "RECEIVED", "APPROVED", "CANCELLED"] },
+        status: { type: "string", enum: ["IN_REVIEW", "READY_TO_SEND", "SUBMITTED", "IN_ROUTE", "PARTIAL", "RECEIVED", "APPROVED", "CANCELLED"] },
         open_only: { type: "boolean", description: "Only POs with units still outstanding (default true)." },
         sku: { type: "string", description: "Only POs containing this SKU." },
         limit: { type: "number", description: "Max POs (default 50)." },
