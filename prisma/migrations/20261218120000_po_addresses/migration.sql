@@ -67,8 +67,9 @@ END $$;
 
 -- Seed the two facilities we actually ship to. ON CONFLICT DO NOTHING so a
 -- re-run never overwrites an address that has since been corrected in the app.
--- The zip codes are not in the Shopify location cards these came from; they are
--- left blank for someone to fill in rather than guessed at.
+-- The zip codes were not in the Shopify location cards these came from, so they
+-- start blank here; 20261218160000_location_zips fills them in. A fresh
+-- database therefore ends up with the zips too, by way of that migration.
 INSERT INTO "locations" ("id", "name", "addressLine1", "city", "state", "postalCode", "country", "isDefault", "isActive", "createdAt", "updatedAt")
 VALUES
   ('loc_gallatin', 'Gallatin', '895 Industrial Pkwy', 'Gallatin', 'Missouri', '', 'United States', true,  true, NOW(), NOW()),
