@@ -26,12 +26,17 @@ model User {
   // Gets an in-app notification whenever a PO is written and needs approving.
   // Approving itself is open to any admin; this only controls who is told.
   notifyOnPOReview        Boolean               @default(false)
+  // Gets an in-app notification when someone asks for a spot check.
+  notifyOnSpotCheck       Boolean               @default(false)
   auditLogs               AuditLog[]
   clockEvents             ClockEvent[]
   purchaseOrdersApproved  PurchaseOrder[]       @relation("POApprovedBy")
   purchaseOrdersCreated   PurchaseOrder[]       @relation("POCreatedBy")
   purchaseOrdersReviewed  PurchaseOrder[]       @relation("POReviewApprovedBy")
   purchaseOrdersSent      PurchaseOrder[]       @relation("POSentToVendorBy")
+  spotChecksRequested     SpotCheckRequest[]    @relation("SpotCheckRequestedBy")
+  spotChecksClosed        SpotCheckRequest[]    @relation("SpotCheckClosedBy")
+  spotCheckCounts         SpotCheckRequestItem[] @relation("SpotCheckCountedBy")
   receivingCreated        ReceivingRecord[]     @relation("CreatedBy")
   receivingSignOffs       ReceivingRecord[]     @relation("SignedOffBy")
   transfers               Transfer[]
@@ -116,6 +121,7 @@ model Sku {
   forecastTemplateItems ForecastTemplateItem[]
   inventoryLogs         InventoryLog[]
   snapshots             InventorySnapshot[]
+  spotCheckRequestItems SpotCheckRequestItem[]
 
   @@map("skus")
 }
@@ -661,6 +667,7 @@ enum ClockEventType {
 
 enum NotificationType {
   PO_NEEDS_APPROVAL
+  SPOT_CHECK_REQUEST
   LATE_CLOCK_IN
   MISSED_CLOCK_IN
   MISSED_CLOCK_OUT
@@ -1040,6 +1047,54 @@ model FulfillmentScenario {
 // never got a number that day" (ShipHero down, Shopify timed out), which is a
 // different fact from a real zero. A later capture on the same day fills a null
 // in but never overwrites a number that was already recorded.
+/// Someone asking for named SKUs to be physically counted. The counting
+/// itself still happens on the Spot Check page and still writes an ADJUSTED
+/// inventory log; this only records who asked, for what, and whether it has
+/// been done.
+model SpotCheckRequest {
+  id            String                 @id @default(cuid())
+  note          String?
+  status        SpotCheckRequestStatus @default(OPEN)
+  requestedById String
+  requestedBy   User                   @relation("SpotCheckRequestedBy", fields: [requestedById], references: [id])
+  closedById    String?
+  closedBy      User?                  @relation("SpotCheckClosedBy", fields: [closedById], references: [id])
+  closedAt      DateTime?
+  createdAt     DateTime               @default(now())
+  updatedAt     DateTime               @updatedAt
+  items         SpotCheckRequestItem[]
+
+  @@index([status, createdAt])
+  @@map("spot_check_requests")
+}
+
+model SpotCheckRequestItem {
+  id        String           @id @default(cuid())
+  requestId String
+  request   SpotCheckRequest @relation(fields: [requestId], references: [id], onDelete: Cascade)
+  skuId     String
+  sku       Sku              @relation(fields: [skuId], references: [id], onDelete: Cascade)
+
+  // Filled in when a count is applied for this SKU while the request is open.
+  // The quantities are a convenience copy: the inventory log remains the
+  // record of what actually moved.
+  countedAt   DateTime?
+  countedById String?
+  countedBy   User?     @relation("SpotCheckCountedBy", fields: [countedById], references: [id])
+  previousQty Int?
+  countedQty  Int?
+
+  @@unique([requestId, skuId])
+  @@index([requestId])
+  @@map("spot_check_request_items")
+}
+
+enum SpotCheckRequestStatus {
+  OPEN
+  DONE
+  CANCELLED
+}
+
 model InventorySnapshot {
   id                String   @id @default(cuid())
   day               DateTime @db.Date

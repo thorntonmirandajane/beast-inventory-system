@@ -11,14 +11,19 @@ import prisma from "../db.server";
  */
 export const loader = async ({ request }: LoaderFunctionArgs) => {
   const user = await requireUser(request);
-  if (user.role !== "ADMIN") return { unread: 0, posInReview: 0 };
+  // Managers reach the Spot Check page too, so they get that count and their
+  // own unread notifications; only admins see the PO figure.
+  if (user.role === "WORKER") return { unread: 0, posInReview: 0, openSpotChecks: 0 };
 
-  const [unread, posInReview] = await Promise.all([
+  const [unread, posInReview, openSpotChecks] = await Promise.all([
     prisma.notification.count({
       where: { isRead: false, OR: [{ recipientId: null }, { recipientId: user.id }] },
     }),
-    prisma.purchaseOrder.count({ where: { status: "IN_REVIEW" } }),
+    user.role === "ADMIN"
+      ? prisma.purchaseOrder.count({ where: { status: "IN_REVIEW" } })
+      : Promise.resolve(0),
+    prisma.spotCheckRequest.count({ where: { status: "OPEN" } }),
   ]);
 
-  return { unread, posInReview };
+  return { unread, posInReview, openSpotChecks };
 };

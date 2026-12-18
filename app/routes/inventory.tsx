@@ -308,6 +308,18 @@ export const loader = async ({ request }: LoaderFunctionArgs) => {
     canonicalProcessDisplayNames.push(config.displayName);
   }
 
+  // Every category already in use anywhere, so the inline picker suggests
+  // what exists rather than letting a second spelling of the same thing in.
+  const categoryRows = await prisma.sku.findMany({
+    where: { category: { not: null } },
+    select: { category: true },
+    distinct: ["category"],
+    orderBy: { category: "asc" },
+  });
+  const categoryOptions = categoryRows
+    .map((c) => c.category)
+    .filter((c): c is string => !!c && c.trim() !== "");
+
   return {
     user,
     inventory,
@@ -318,6 +330,7 @@ export const loader = async ({ request }: LoaderFunctionArgs) => {
     sortDir,
     processDisplayMap,
     canonicalProcessDisplayNames,
+    categoryOptions,
   };
 };
 
@@ -330,6 +343,24 @@ export const action = async ({ request }: ActionFunctionArgs) => {
 
   const formData = await request.formData();
   const intent = formData.get("intent") as string;
+
+  if (intent === "set-category") {
+    const skuId = formData.get("skuId") as string;
+    const category = ((formData.get("category") as string) || "").trim();
+    if (!skuId) return { error: "Invalid data" };
+
+    const sku = await prisma.sku.findUnique({ where: { id: skuId }, select: { sku: true, category: true } });
+    if (!sku) return { error: "SKU not found" };
+    if ((sku.category ?? "") === category) return { success: true };
+
+    await prisma.sku.update({ where: { id: skuId }, data: { category: category || null } });
+    await createAuditLog(user.id, "SET_SKU_CATEGORY", "Sku", skuId, {
+      sku: sku.sku,
+      from: sku.category,
+      to: category || null,
+    });
+    return { success: true };
+  }
 
   if (intent === "update-quantity") {
     const skuId = formData.get("skuId") as string;
@@ -612,7 +643,7 @@ function EditableCell({
 }
 
 export default function Inventory() {
-  const { user, inventory, counts, typeFilter, search, sortBy, sortDir, processDisplayMap, canonicalProcessDisplayNames } = useLoaderData<typeof loader>();
+  const { user, inventory, counts, typeFilter, search, sortBy, sortDir, processDisplayMap, canonicalProcessDisplayNames, categoryOptions } = useLoaderData<typeof loader>();
   const canonicalProcessSet = new Set(canonicalProcessDisplayNames);
   const [searchParams, setSearchParams] = useSearchParams();
   const [filters, setFilters] = useState({
@@ -751,7 +782,7 @@ export default function Inventory() {
 
     // Assembly tab - show Order, Type, Assembled columns (includes both ASSEMBLY and COMPLETED)
     if (typeFilter === "assembly") {
-      return ["processOrder", "sku", "name", "category", "type", "process", "grain", "diameter", "assembled"].includes(column);
+      return ["sku", "name", "category", "type", "process", "grain", "diameter", "assembled"].includes(column);
     }
 
     return true;
@@ -1154,16 +1185,6 @@ export default function Inventory() {
             <table className="data-table w-full">
               <thead>
                 <tr>
-                  {shouldShowColumn("processOrder") && (
-                    <th>
-                      <div className="flex items-center justify-between gap-2">
-                        <span className="cursor-pointer" onClick={() => handleSort("processOrder")}>Order {sortBy === "processOrder" && (sortDir === "asc" ? "↑" : "↓")}</span>
-                        <button onClick={(e) => { e.stopPropagation(); toggleColumnVisibility("processOrder"); }} className="text-gray-400 hover:text-gray-600" title="Hide column">
-                          <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M15 12a3 3 0 11-6 0 3 3 0 016 0z" /><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M2.458 12C3.732 7.943 7.523 5 12 5c4.478 0 8.268 2.943 9.542 7-1.274 4.057-5.064 7-9.542 7-4.477 0-8.268-2.943-9.542-7z" /></svg>
-                        </button>
-                      </div>
-                    </th>
-                  )}
                   {shouldShowColumn("sku") && (
                     <th className="sticky left-0 bg-white z-10">
                       <div className="flex items-center justify-between gap-2">
@@ -1296,7 +1317,6 @@ export default function Inventory() {
                   )}
                 </tr>
                 <tr>
-                  {shouldShowColumn("processOrder") && <th></th>}
                   {shouldShowColumn("sku") && (
                     <th className="sticky left-0 bg-white z-10">
                       <input
@@ -1411,13 +1431,6 @@ export default function Inventory() {
                     }`}
                     onMouseEnter={() => handleRowMouseEnter(item.id)}
                   >
-                    {shouldShowColumn("processOrder") && (
-                      <td>
-                        <span className="text-gray-600 font-mono text-sm">
-                          {item.processOrder ?? "—"}
-                        </span>
-                      </td>
-                    )}
                     {shouldShowColumn("sku") && (
                       <td className="sticky left-0 bg-white">
                         <Link
@@ -1451,11 +1464,11 @@ export default function Inventory() {
                     )}
                     {shouldShowColumn("category") && (
                       <td className="text-sm text-gray-600">
-                        {item.type === "RAW"
-                          ? "N/A"
-                          : item.category
-                          ? item.category.replaceAll("_", " ")
-                          : "—"}
+                        <CategoryCell
+                          skuId={item.id}
+                          category={item.category}
+                          options={categoryOptions}
+                        />
                       </td>
                     )}
                     {shouldShowColumn("grain") && (
@@ -1647,3 +1660,80 @@ export default function Inventory() {
   );
 }
 // Force rebuild Mon Jan 26 10:51:17 MST 2026
+
+/**
+ * Category, editable in place.
+ *
+ * This column used to print a hard-coded "N/A" for raw materials, which made
+ * it look as though raws could not have one. They always could — the field is
+ * on every SKU and the SKU page has always been able to set it. Editing here
+ * as well is what makes assigning categories across a few hundred raws
+ * practical, instead of opening each SKU in turn.
+ *
+ * Saves on blur through a fetcher, so it does not disturb the grid's
+ * pending-quantity changes or need a page reload.
+ */
+function CategoryCell({
+  skuId,
+  category,
+  options,
+}: {
+  skuId: string;
+  category: string | null;
+  options: string[];
+}) {
+  const fetcher = useFetcher();
+  const [editing, setEditing] = useState(false);
+  const saved = (category ?? "").trim();
+
+  // While a save is in flight the fetcher carries the new value, so the cell
+  // shows it straight away rather than flicking back to the old one.
+  const inFlight = fetcher.formData?.get("category");
+  const shown = typeof inFlight === "string" ? inFlight.trim() : saved;
+
+  const submit = (value: string) => {
+    setEditing(false);
+    if (value.trim() === saved) return;
+    fetcher.submit(
+      { intent: "set-category", skuId, category: value.trim() },
+      { method: "post" },
+    );
+  };
+
+  if (editing) {
+    return (
+      <>
+        <input
+          type="text"
+          defaultValue={saved}
+          list={`inventory-category-options`}
+          autoFocus
+          onBlur={(e) => submit(e.currentTarget.value)}
+          onKeyDown={(e) => {
+            if (e.key === "Enter") submit(e.currentTarget.value);
+            if (e.key === "Escape") setEditing(false);
+          }}
+          className="w-36 px-2 py-1 border-2 border-blue-500 rounded text-sm"
+          placeholder="Category"
+        />
+        <datalist id="inventory-category-options">
+          {options.map((o) => (
+            <option key={o} value={o} />
+          ))}
+        </datalist>
+      </>
+    );
+  }
+
+  return (
+    <span
+      onClick={() => setEditing(true)}
+      title="Click to set a category"
+      className={`cursor-pointer px-2 py-1 rounded hover:bg-blue-50 ${
+        shown ? "text-gray-700" : "text-gray-400"
+      }`}
+    >
+      {shown ? shown.replaceAll("_", " ") : "—"}
+    </span>
+  );
+}

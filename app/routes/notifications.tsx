@@ -7,14 +7,20 @@ import prisma from "../db.server";
 export const loader = async ({ request }: LoaderFunctionArgs) => {
   const user = await requireUser(request);
 
-  // Only admins can view notifications
-  if (user.role !== "ADMIN") {
+  // Managers get here too, because a notification can now be addressed to a
+  // specific person and they would otherwise have no way to read their own.
+  // What they do NOT get is the shared admin feed: that carries clock-in and
+  // payroll-adjacent detail about other staff.
+  if (user.role !== "ADMIN" && user.role !== "MANAGER") {
     throw new Response("Unauthorized", { status: 403 });
   }
 
   // A null recipient is the shared admin feed, which is what every
   // notification was before notifications could be addressed to one person.
-  const mine = { OR: [{ recipientId: null }, { recipientId: user.id }] };
+  const mine =
+    user.role === "ADMIN"
+      ? { OR: [{ recipientId: null }, { recipientId: user.id }] }
+      : { recipientId: user.id };
 
   const notifications = await prisma.notification.findMany({
     where: mine,
@@ -26,9 +32,10 @@ export const loader = async ({ request }: LoaderFunctionArgs) => {
     where: { ...mine, isRead: false },
   });
 
-  const pendingScheduleRequests = await prisma.scheduleRequest.count({
-    where: { status: "PENDING" },
-  });
+  const pendingScheduleRequests =
+    user.role === "ADMIN"
+      ? await prisma.scheduleRequest.count({ where: { status: "PENDING" } })
+      : 0;
 
   return { user, notifications, unreadCount, pendingScheduleRequests };
 };
@@ -36,7 +43,7 @@ export const loader = async ({ request }: LoaderFunctionArgs) => {
 export const action = async ({ request }: ActionFunctionArgs) => {
   const user = await requireUser(request);
 
-  if (user.role !== "ADMIN") {
+  if (user.role !== "ADMIN" && user.role !== "MANAGER") {
     return { error: "Unauthorized" };
   }
 
@@ -46,8 +53,13 @@ export const action = async ({ request }: ActionFunctionArgs) => {
   if (intent === "mark-read") {
     const notificationId = formData.get("notificationId") as string;
 
-    await prisma.notification.update({
-      where: { id: notificationId },
+    // Scoped to what this person can actually see, so an id guessed or kept
+    // from another session cannot mark someone else's notification read.
+    await prisma.notification.updateMany({
+      where:
+        user.role === "ADMIN"
+          ? { id: notificationId, OR: [{ recipientId: null }, { recipientId: user.id }] }
+          : { id: notificationId, recipientId: user.id },
       data: { isRead: true },
     });
 
@@ -58,7 +70,10 @@ export const action = async ({ request }: ActionFunctionArgs) => {
     await prisma.notification.updateMany({
       // Only what this admin can actually see, so one person clearing their
       // list does not silently clear someone else's.
-      where: { isRead: false, OR: [{ recipientId: null }, { recipientId: user.id }] },
+      where:
+        user.role === "ADMIN"
+          ? { isRead: false, OR: [{ recipientId: null }, { recipientId: user.id }] }
+          : { isRead: false, recipientId: user.id },
       data: { isRead: true },
     });
 
@@ -92,6 +107,12 @@ export default function Notifications() {
 
   const getNotificationIcon = (type: string) => {
     switch (type) {
+      case "SPOT_CHECK_REQUEST":
+        return (
+          <svg className="w-5 h-5 text-blue-600" fill="none" viewBox="0 0 24 24" strokeWidth={1.5} stroke="currentColor">
+            <path strokeLinecap="round" strokeLinejoin="round" d="M12 6.042A8.967 8.967 0 006 3.75c-1.052 0-2.062.18-3 .512v14.25A8.987 8.987 0 016 18c2.305 0 4.408.867 6 2.292m0-14.25a8.966 8.966 0 016-2.292c1.052 0 2.062.18 3 .512v14.25A8.987 8.987 0 0018 18a8.967 8.967 0 00-6 2.292m0-14.25v14.25" />
+          </svg>
+        );
       case "PO_NEEDS_APPROVAL":
         return (
           <svg className="w-5 h-5 text-amber-600" fill="none" viewBox="0 0 24 24" strokeWidth={1.5} stroke="currentColor">
@@ -205,6 +226,14 @@ export default function Notifications() {
                     <p className="text-sm font-medium text-gray-900">
                       {notification.message}
                     </p>
+                    {metadata?.spotCheckRequestId && (
+                      <Link
+                        to="/inventory/spot-check"
+                        className="mt-1 inline-block text-xs font-medium text-blue-600 hover:underline"
+                      >
+                        Open spot checks →
+                      </Link>
+                    )}
                     {metadata?.poId && (
                       <Link
                         to={`/po/${metadata.poId}`}

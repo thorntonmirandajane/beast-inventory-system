@@ -15,14 +15,15 @@ export function Layout({ user, children }: LayoutProps) {
   // Loaded from a small endpoint rather than threaded through every route's
   // loader. Re-fetched on navigation so approving a PO clears the badge
   // without a refresh.
-  const counts = useFetcher<{ unread: number; posInReview: number }>();
+  const counts = useFetcher<{ unread: number; posInReview: number; openSpotChecks: number }>();
   const countsLoad = counts.load;
   useEffect(() => {
-    if (user.role !== "ADMIN") return;
+    if (user.role === "WORKER") return;
     countsLoad("/api/notification-count");
   }, [user.role, location.pathname, countsLoad]);
   const unread = counts.data?.unread ?? 0;
   const posInReview = counts.data?.posInReview ?? 0;
+  const openSpotChecks = counts.data?.openSpotChecks ?? 0;
 
   const isActive = (path: string) => {
     if (path === "/") {
@@ -136,6 +137,7 @@ export function Layout({ user, children }: LayoutProps) {
                     <path strokeLinecap="round" strokeLinejoin="round" d="M11.35 3.836c-.065.21-.1.433-.1.664 0 .414.336.75.75.75h1.5a.75.75 0 00.75-.75 2.25 2.25 0 00-.1-.664m-5.8 0A2.251 2.251 0 0113.5 2.25H15c1.012 0 1.867.668 2.15 1.586m-5.8 0c-.376.023-.75.05-1.124.08C8.32 4.104 7.5 5.076 7.5 6.226v10.274m9.65-12.664c.374.03.748.057 1.123.08 1.226.094 2.227 1.096 2.227 2.348V19.5a2.25 2.25 0 01-2.25 2.25H6.75A2.25 2.25 0 014.5 19.5V6.75c0-1.252 1-2.254 2.227-2.348" />
                   </svg>
                   SPOT CHECK
+                  {openSpotChecks > 0 && <span className="nav-badge">{openSpotChecks}</span>}
                 </Link>
                 )}
                 <Link to="/skus" onClick={closeMobileMenu} className={`nav-link ${isActive("/skus") ? "active" : ""}`}>
@@ -343,6 +345,19 @@ export function Layout({ user, children }: LayoutProps) {
                 </svg>
                 WORKER EFFICIENCY
               </Link>
+              {/* Admins reach Notifications from the ADMIN section below. A
+                  manager has no such section, and notifications can now be
+                  addressed to one person (a spot check request, say), so they
+                  need a way in too. */}
+              {user.role === "MANAGER" && (
+                <Link to="/notifications" onClick={closeMobileMenu} className={`nav-link ${isActive("/notifications") ? "active" : ""}`}>
+                  <svg fill="none" viewBox="0 0 24 24" strokeWidth={1.5} stroke="currentColor">
+                    <path strokeLinecap="round" strokeLinejoin="round" d="M14.857 17.082a23.848 23.848 0 005.454-1.31A8.967 8.967 0 0118 9.75v-.7V9A6 6 0 006 9v.75a8.967 8.967 0 01-2.312 6.022c1.733.64 3.56 1.085 5.455 1.31m5.714 0a24.255 24.255 0 01-5.714 0m5.714 0a3 3 0 11-5.714 0" />
+                  </svg>
+                  NOTIFICATIONS
+                  {unread > 0 && <span className="nav-badge">{unread}</span>}
+                </Link>
+              )}
             </div>
           )}
 

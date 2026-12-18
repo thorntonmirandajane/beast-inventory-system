@@ -6,6 +6,7 @@
 
 import prisma from "../db.server";
 import { createAuditLog } from "./auth.server";
+import { clearNotificationsFor, notifyWatchers } from "./notify.server";
 
 type Actor = { id: string; firstName: string; lastName: string; role: string };
 
@@ -40,38 +41,19 @@ export async function notifyPONeedsApproval(
   createdBy: Actor,
   opts: { reason?: string } = {},
 ) {
-  const watchers = await prisma.user.findMany({
-    where: { isActive: true, notifyOnPOReview: true },
-    select: { id: true },
-  });
-  const recipients = watchers.length
-    ? watchers
-    : await prisma.user.findMany({
-        where: { isActive: true, role: "ADMIN" },
-        select: { id: true },
-      });
-
-  const targets = recipients.filter((r) => r.id !== createdBy.id);
-  if (targets.length === 0) return 0;
-
   const who = `${createdBy.firstName} ${createdBy.lastName}`.trim();
   const message = opts.reason
     ? `${po.poNumber} (${po.vendorName}) was changed by ${who} after approval and needs approving again.`
     : `${po.poNumber} (${po.vendorName}) was created by ${who} and needs approval before it goes to the vendor.`;
 
-  await prisma.notification.createMany({
-    data: targets.map((t) => ({
-      type: "PO_NEEDS_APPROVAL" as const,
-      // userId is who the notification is ABOUT, matching the existing
-      // clock-in notifications; recipientId is who it is FOR.
-      userId: createdBy.id,
-      recipientId: t.id,
-      message,
-      metadata: JSON.stringify({ poId: po.id, poNumber: po.poNumber, reason: opts.reason ?? "created" }),
-    })),
+  return notifyWatchers({
+    flag: "notifyOnPOReview",
+    fallbackRoles: ["ADMIN"],
+    type: "PO_NEEDS_APPROVAL",
+    aboutUserId: createdBy.id,
+    message,
+    metadata: { poId: po.id, poNumber: po.poNumber, reason: opts.reason ?? "created" },
   });
-
-  return targets.length;
 }
 
 /** An approver signs off: the order may now be placed. */
@@ -92,10 +74,7 @@ export async function approvePOReview(poId: string, user: Actor): Promise<Workfl
 
   // Clear the request from the approvers' feed — it has been dealt with, and
   // leaving it unread would have them open an already-approved PO.
-  await prisma.notification.updateMany({
-    where: { type: "PO_NEEDS_APPROVAL", isRead: false, metadata: { contains: `"poId":"${poId}"` } },
-    data: { isRead: true },
-  });
+  await clearNotificationsFor("PO_NEEDS_APPROVAL", "poId", poId);
 
   await createAuditLog(user.id, "APPROVE_PO_REVIEW", "PurchaseOrder", poId, { poNumber: po.poNumber });
   return { success: true, message: `${po.poNumber} approved. Send it to the vendor when you are ready.` };

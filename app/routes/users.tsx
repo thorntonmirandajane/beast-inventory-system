@@ -58,6 +58,7 @@ export const action = async ({ request }: ActionFunctionArgs) => {
     const canLogTime = formData.get("canLogTime") === "on";
     const showOnSchedule = formData.get("showOnSchedule") === "on";
     const notifyOnPOReview = formData.get("notifyOnPOReview") === "on";
+    const notifyOnSpotCheck = formData.get("notifyOnSpotCheck") === "on";
 
     const newUser = await prisma.user.create({
       data: {
@@ -70,6 +71,7 @@ export const action = async ({ request }: ActionFunctionArgs) => {
         canLogTime,
         showOnSchedule,
         notifyOnPOReview,
+        notifyOnSpotCheck,
       },
     });
 
@@ -94,6 +96,7 @@ export const action = async ({ request }: ActionFunctionArgs) => {
     const canLogTime = formData.get("canLogTime") === "on";
     const showOnSchedule = formData.get("showOnSchedule") === "on";
     const notifyOnPOReview = formData.get("notifyOnPOReview") === "on";
+    const notifyOnSpotCheck = formData.get("notifyOnSpotCheck") === "on";
     const emailInput = ((formData.get("email") as string) || "").trim().toLowerCase();
 
     const data: {
@@ -103,8 +106,9 @@ export const action = async ({ request }: ActionFunctionArgs) => {
       canLogTime: boolean;
       showOnSchedule: boolean;
       notifyOnPOReview: boolean;
+      notifyOnSpotCheck: boolean;
       email?: string;
-    } = { role, isActive, payRate, canLogTime, showOnSchedule, notifyOnPOReview };
+    } = { role, isActive, payRate, canLogTime, showOnSchedule, notifyOnPOReview, notifyOnSpotCheck };
 
     // Allow changing the login/email later (e.g. a worker provides a real
     // email). Blank is ignored so we never wipe the login identifier.
@@ -282,6 +286,12 @@ export default function Users() {
                   Notify about new POs
                 </label>
               </div>
+              <div className="form-group mb-0 flex items-end">
+                <label className="flex items-center gap-2 text-sm" title="Gets a notification whenever someone requests a spot check">
+                  <input type="checkbox" name="notifyOnSpotCheck" />
+                  Notify about spot checks
+                </label>
+              </div>
             </div>
             <div className="mt-4">
               <button
@@ -401,6 +411,10 @@ export default function Users() {
                           <label className="flex items-center gap-2 text-sm" title="Gets a notification whenever a purchase order needs approving">
                             <input type="checkbox" name="notifyOnPOReview" defaultChecked={u.notifyOnPOReview} />
                             Notify about new POs
+                          </label>
+                          <label className="flex items-center gap-2 text-sm" title="Gets a notification whenever someone requests a spot check">
+                            <input type="checkbox" name="notifyOnSpotCheck" defaultChecked={u.notifyOnSpotCheck} />
+                            Notify about spot checks
                           </label>
                           <button
                             type="submit"
