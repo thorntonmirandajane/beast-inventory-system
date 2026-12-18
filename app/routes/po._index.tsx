@@ -13,6 +13,7 @@ import prisma from "../db.server";
 import { carrierTrackingUrl } from "../utils/carriers";
 import { addressOneLine } from "../utils/address";
 import { poStatusColor, poStatusLabel, isPreSend } from "../utils/po-status";
+import { poItemCode, poItemName, poItemLabel } from "../utils/po-item";
 import { approvePOReview, markPOSentToVendor, notifyPONeedsApproval } from "../utils/po-workflow.server";
 import type { POActionResult } from "../utils/po-workflow.server";
 
@@ -175,7 +176,9 @@ export const action = async ({ request }: ActionFunctionArgs) => {
 
     const itemsJson = formData.get("itemsJson") as string;
     const items: {
-      skuId: string;
+      // Null on a custom line, which carries `customName` instead.
+      skuId: string | null;
+      customName?: string | null;
       quantity: number;
       manufacturerId?: string | null;
       unitCost?: number | null;
@@ -188,6 +191,9 @@ export const action = async ({ request }: ActionFunctionArgs) => {
       return { error: "At least one item is required" };
     }
     for (const it of items) {
+      if (!it.skuId && !(it.customName || "").trim()) {
+        return { error: "A custom line needs a name." };
+      }
       const received = Math.max(0, Math.floor(it.received || 0));
       const ready = Math.max(0, Math.floor(it.readyToShip || 0));
       if (received > it.quantity) {
@@ -243,7 +249,8 @@ export const action = async ({ request }: ActionFunctionArgs) => {
               item.quantity - received,
             );
             return {
-              skuId: item.skuId,
+              skuId: item.skuId || null,
+              customName: item.skuId ? null : (item.customName || "").trim(),
               quantityOrdered: item.quantity,
               quantityReceived: received,
               quantityReadyToShip: ready,
@@ -283,8 +290,13 @@ export const action = async ({ request }: ActionFunctionArgs) => {
     const shipToLocationId = ((formData.get("shipToLocationId") as string) || "").trim() || null;
     const vendorId = ((formData.get("vendorId") as string) || "").trim() || null;
     const itemsJson = formData.get("itemsJson") as string;
-    const items: { poItemId?: string; skuId: string; quantity: number; manufacturerId?: string | null; unitCost?: number | null; readyToShip?: number | null; productionNotes?: string | null }[] = itemsJson ? JSON.parse(itemsJson) : [];
+    const items: { poItemId?: string; skuId: string | null; customName?: string | null; quantity: number; manufacturerId?: string | null; unitCost?: number | null; readyToShip?: number | null; productionNotes?: string | null }[] = itemsJson ? JSON.parse(itemsJson) : [];
     if (items.length === 0) return { error: "At least one item is required" };
+    for (const it of items) {
+      if (!it.skuId && !(it.customName || "").trim()) {
+        return { error: "A custom line needs a name." };
+      }
+    }
 
     const po = await prisma.purchaseOrder.findUnique({ where: { id: poId }, include: { items: { include: { sku: true } } } });
     if (!po) return { error: "PO not found" };
@@ -297,7 +309,7 @@ export const action = async ({ request }: ActionFunctionArgs) => {
     // Can't remove a line that already has receipts.
     for (const it of po.items) {
       if (!keptIds.has(it.id) && it.quantityReceived > 0) {
-        return { error: `Can't remove ${it.sku.sku} — ${it.quantityReceived} already received. Zero out other lines instead.` };
+        return { error: `Can't remove ${poItemLabel(it)} — ${it.quantityReceived} already received. Zero out other lines instead.` };
       }
     }
     // Ordered qty can't drop below what's already received.
@@ -305,7 +317,7 @@ export const action = async ({ request }: ActionFunctionArgs) => {
       if (!it.quantity || it.quantity < 1) return { error: "Every line needs a quantity of at least 1." };
       const ex = it.poItemId ? existingById.get(it.poItemId) : null;
       if (ex && it.quantity < ex.quantityReceived) {
-        return { error: `${ex.sku.sku}: ordered (${it.quantity}) can't be below received (${ex.quantityReceived}).` };
+        return { error: `${poItemLabel(ex)}: ordered (${it.quantity}) can't be below received (${ex.quantityReceived}).` };
       }
     }
 
@@ -349,9 +361,14 @@ export const action = async ({ request }: ActionFunctionArgs) => {
           unitCost: it.unitCost && it.unitCost > 0 ? it.unitCost : null,
           manufacturerId: it.manufacturerId || null,
           notes: (it.productionNotes || "").trim() || null,
+          // Renaming a custom line is allowed; a SKU line's name is the SKU's.
+          customName: it.skuId ? null : (it.customName || "").trim(),
         };
         if (it.poItemId) await tx.pOItem.update({ where: { id: it.poItemId }, data });
-        else await tx.pOItem.create({ data: { purchaseOrderId: poId, skuId: it.skuId, ...data } });
+        else
+          await tx.pOItem.create({
+            data: { purchaseOrderId: poId, skuId: it.skuId || null, ...data },
+          });
       }
     }, { timeout: 60000, maxWait: 10000 });
 
@@ -523,7 +540,12 @@ export default function PurchaseOrders() {
   }, [actionData]);
   const [editingPO, setEditingPO] = useState<{ id: string; poNumber: string; estimatedArrival: string; notes: string } | null>(null);
   const [selectedItems, setSelectedItems] = useState<{
+    // For a catalogue line this is the real SKU id. For a custom line it is a
+    // synthetic local key ("custom-..."), so every helper below can keep
+    // addressing a row by one field. It is mapped back to null on submit.
     skuId: string;
+    isCustom?: boolean;
+    customName?: string;
     sku: string;
     name: string;
     quantity: number;
@@ -580,7 +602,11 @@ export default function PurchaseOrders() {
     setVendorId(po.vendorId || "");
     setAddressPanel(null);
     setSelectedItems(po.items.map((it: any) => ({
-      skuId: it.skuId, sku: it.sku.sku, name: it.sku.name,
+      skuId: it.skuId ?? `custom-${it.id}`,
+      isCustom: !it.skuId,
+      customName: it.customName ?? "",
+      sku: it.sku?.sku ?? "CUSTOM",
+      name: it.sku?.name ?? it.customName ?? "",
       quantity: it.quantityOrdered, manufacturerId: it.manufacturerId, unitCost: it.unitCost,
       poItemId: it.id, received: it.quantityReceived,
       readyToShip: it.quantityReadyToShip ?? 0, productionNotes: it.notes || "",
@@ -628,6 +654,31 @@ export default function PurchaseOrders() {
     // to. Still a plain select afterwards, so a mixed PO can be re-pointed.
     if (!vendorId && defaultManufId) setVendorId(defaultManufId);
     setSearchTerm("");
+  };
+
+  /**
+   * A line for something that is not in the SKU catalogue — tooling, freight,
+   * a die, a one-off part. It is costed and received like any other line, but
+   * it never becomes inventory, so it stays out of every stock figure.
+   */
+  const addCustomItem = () => {
+    const key = `custom-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+    setSelectedItems((cur) => [
+      ...cur,
+      {
+        skuId: key,
+        isCustom: true,
+        customName: "",
+        sku: "CUSTOM",
+        name: "",
+        quantity: 1,
+        manufacturerId: null,
+        unitCost: null,
+        readyToShip: 0,
+        received: 0,
+        productionNotes: "",
+      },
+    ]);
   };
 
   const updateQuantity = (skuId: string, quantity: number) => {
@@ -714,7 +765,9 @@ export default function PurchaseOrders() {
                 name="itemsJson"
                 value={JSON.stringify(selectedItems.map((i) => ({
                   poItemId: i.poItemId,
-                  skuId: i.skuId,
+                  // A custom line sends no SKU; the server stores its name.
+                  skuId: i.isCustom ? null : i.skuId,
+                  customName: i.isCustom ? (i.customName || "").trim() : null,
                   quantity: i.quantity,
                   manufacturerId: i.manufacturerId,
                   unitCost: i.unitCost,
@@ -842,11 +895,31 @@ export default function PurchaseOrders() {
                       const lineTotal = (item.unitCost || 0) * item.quantity;
 
                       return (
-                        <div key={item.skuId} className="flex items-center justify-between p-3 bg-blue-50 border border-blue-200 rounded gap-3 flex-wrap">
+                        <div
+                          key={item.skuId}
+                          className={`flex items-center justify-between p-3 border rounded gap-3 flex-wrap ${
+                            item.isCustom ? "bg-gray-50 border-gray-300" : "bg-blue-50 border-blue-200"
+                          }`}
+                        >
                           <div className="flex-1 min-w-0">
-                            <span className="font-mono font-semibold">{item.sku.toUpperCase()}</span>
-                            <span className="mx-2 text-gray-400">—</span>
-                            <span className="text-gray-600">{item.name}</span>
+                            {item.isCustom ? (
+                              <div className="flex items-center gap-2">
+                                <span className="badge bg-gray-200 text-gray-700">Custom</span>
+                                <input
+                                  type="text"
+                                  value={item.customName ?? ""}
+                                  onChange={(e) => patchItem(item.skuId, { customName: e.target.value })}
+                                  placeholder="What is it? e.g. Tooling — ferrule die"
+                                  className="form-input text-sm flex-1 min-w-[200px]"
+                                />
+                              </div>
+                            ) : (
+                              <>
+                                <span className="font-mono font-semibold">{item.sku.toUpperCase()}</span>
+                                <span className="mx-2 text-gray-400">—</span>
+                                <span className="text-gray-600">{item.name}</span>
+                              </>
+                            )}
                           </div>
                           <div className="flex items-center gap-3 flex-wrap">
                             {manufacturers.length > 0 && (
@@ -936,7 +1009,7 @@ export default function PurchaseOrders() {
                                 <span className="text-sm font-medium h-9 flex items-center">{item.received}</span>
                               </div>
                             )}
-                            <div className="flex flex-col">
+                            <div className={`flex flex-col ${item.isCustom ? "hidden" : ""}`}>
                               <span className="text-xs text-gray-500">Ready to ship</span>
                               <input
                                 type="number"
@@ -951,7 +1024,7 @@ export default function PurchaseOrders() {
                                 className="form-input w-24 text-right text-sm"
                               />
                             </div>
-                            <div className="flex flex-col">
+                            <div className={`flex flex-col ${item.isCustom ? "hidden" : ""}`}>
                               <span className="text-xs text-gray-500">In production</span>
                               <span className="text-sm font-medium h-9 flex items-center">
                                 {Math.max(0, item.quantity - (item.received ?? 0) - (item.readyToShip ?? 0))}
@@ -983,7 +1056,17 @@ export default function PurchaseOrders() {
               )}
 
               <div className="mb-6">
-                <label className="form-label">Add Raw Materials</label>
+                <div className="flex items-center justify-between mb-1">
+                  <label className="form-label mb-0">Add Raw Materials</label>
+                  <button
+                    type="button"
+                    onClick={addCustomItem}
+                    className="btn btn-secondary btn-sm"
+                    title="Something not in the SKU list — tooling, freight, a one-off part. It is costed on the PO but never becomes inventory."
+                  >
+                    + Custom item
+                  </button>
+                </div>
                 <input
                   type="text"
                   value={searchTerm}
@@ -1239,9 +1322,15 @@ export default function PurchaseOrders() {
                           <tbody>
                             {po.items.map((item) => (
                               <tr key={item.id}>
-                                <td className="font-mono text-sm">{item.sku.sku.toUpperCase()}</td>
+                                <td className="font-mono text-sm">
+                                  {item.sku ? (
+                                    item.sku.sku.toUpperCase()
+                                  ) : (
+                                    <span className="badge bg-gray-100 text-gray-700">Custom</span>
+                                  )}
+                                </td>
                                 <td>
-                                  {item.sku.name}
+                                  {poItemName(item)}
                                   {item.notes && (
                                     <div className="text-xs text-gray-500 italic mt-0.5">{item.notes}</div>
                                   )}
@@ -1472,16 +1561,20 @@ function MasterPOView({
         >();
 
         type ItemLike = {
-          skuId: string;
+          skuId: string | null;
+          customName?: string | null;
           quantityOrdered: number;
           quantityReceived: number;
           unitCost: number | null;
-          sku: { sku: string; name: string };
+          sku: { sku: string; name: string } | null;
           manufacturer?: { name: string } | null;
         };
         const addItems = (items: ItemLike[], d: Delivery) => {
           for (const item of items) {
-            const key = item.skuId;
+            // Custom lines have no SKU id, so they group by their typed name.
+            // Two lines called the same thing on different POs roll up
+            // together, which is the behaviour people expect of this view.
+            const key = item.skuId ?? `custom:${poItemName(item).toLowerCase()}`;
             const existing = skuMap.get(key);
             const entry: ItemDelivery = {
               po: d.po,
@@ -1494,7 +1587,7 @@ function MasterPOView({
               existing.entries.push(entry);
             } else {
               skuMap.set(key, {
-                sku: { sku: item.sku.sku, name: item.sku.name },
+                sku: { sku: poItemCode(item), name: poItemName(item) },
                 manufacturerName:
                   "manufacturer" in item ? (item.manufacturer?.name ?? null) : null,
                 entries: [entry],

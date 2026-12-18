@@ -564,7 +564,12 @@ export async function computeBackorder(): Promise<BackorderSnapshot> {
     select: {
       poNumber: true,
       estimatedArrival: true,
-      items: { select: { skuId: true, quantityOrdered: true, quantityReceived: true } },
+      // skuId: { not: null } — a custom line (tooling, freight) is bought but
+      // never arrives as a component, so it is not incoming supply.
+      items: {
+        where: { skuId: { not: null } },
+        select: { skuId: true, quantityOrdered: true, quantityReceived: true },
+      },
     },
   });
 
@@ -573,6 +578,7 @@ export async function computeBackorder(): Promise<BackorderSnapshot> {
   const poMatches: BackorderSnapshot["poMatches"] = [];
   for (const po of incomingPOs) {
     for (const it of po.items) {
+      if (it.skuId == null) continue;
       const incoming = Math.max(0, it.quantityOrdered - it.quantityReceived);
       if (incoming <= 0) continue;
       extraBySku.set(it.skuId, (extraBySku.get(it.skuId) ?? 0) + incoming);
@@ -677,7 +683,9 @@ function computeEtas(
   skuById: Map<string, SkuRec>,
   stgCompleted: Map<string, number>,
   gallatinCompleted: Map<string, number>,
-  incomingPOs: { poNumber: string; estimatedArrival: Date | null; items: { skuId: string; quantityOrdered: number; quantityReceived: number }[] }[],
+  // Lines are SKU lines only: the query that builds this filters out custom
+  // lines, which are bought but never arrive as components.
+  incomingPOs: { poNumber: string; estimatedArrival: Date | null; items: { skuId: string | null; quantityOrdered: number; quantityReceived: number }[] }[],
   etaBusinessDays: number
 ): OrderLineEta[] {
   // Per-component supply timeline: [{date, qty}] sorted; "now" first then PO ETAs.
@@ -691,6 +699,7 @@ function computeEtas(
   for (const po of incomingPOs) {
     const etaMs = po.estimatedArrival ? po.estimatedArrival.getTime() : null;
     for (const it of po.items) {
+      if (it.skuId == null) continue;
       const incoming = Math.max(0, it.quantityOrdered - it.quantityReceived);
       if (incoming <= 0 || etaMs == null) continue;
       const arr = ensureSupply(it.skuId);

@@ -15,6 +15,7 @@ import prisma from "../db.server";
 import { addInventory } from "../utils/inventory.server";
 import { CARRIERS, carrierTrackingUrl } from "../utils/carriers";
 import { addressLines } from "../utils/address";
+import { poItemCode, poItemName } from "../utils/po-item";
 import { poStatusColor, poStatusLabel } from "../utils/po-status";
 import { approvePOReview, markPOSentToVendor } from "../utils/po-workflow.server";
 import type { POActionResult } from "../utils/po-workflow.server";
@@ -363,7 +364,10 @@ export const action = async ({ request, params }: ActionFunctionArgs) => {
 
     await prisma.$transaction(async (tx) => {
       for (const item of po.items) {
-        if (item.quantityReceived > 0) {
+        // A custom line has no SKU to receive into. It is still marked as
+        // received on the PO — it did arrive, and it counts towards the cost —
+        // but there is no inventory row for freight or a die.
+        if (item.skuId && item.quantityReceived > 0) {
           await addInventory(
             item.skuId,
             item.quantityReceived,
@@ -956,9 +960,15 @@ export default function POShow() {
               <tbody>
                 {po.items.map((item) => (
                   <tr key={item.id}>
-                    <td className="font-mono text-sm">{item.sku.sku.toUpperCase()}</td>
+                    <td className="font-mono text-sm">
+                      {item.sku ? (
+                        item.sku.sku.toUpperCase()
+                      ) : (
+                        <span className="badge bg-gray-100 text-gray-700">Custom</span>
+                      )}
+                    </td>
                     <td>
-                      {item.sku.name}
+                      {poItemName(item)}
                       {item.notes && (
                         <div className="text-xs text-gray-500 italic mt-0.5">{item.notes}</div>
                       )}
@@ -1048,8 +1058,8 @@ export default function POShow() {
                       return (
                         <tr key={item.id}>
                           <td>
-                            <div className="font-mono text-sm">{item.sku.sku.toUpperCase()}</div>
-                            <div className="text-xs text-gray-500">{item.sku.name}</div>
+                            <div className="font-mono text-sm">{poItemCode(item).toUpperCase()}</div>
+                            <div className="text-xs text-gray-500">{poItemName(item)}</div>
                           </td>
                           <td className="text-right">{remaining}</td>
                           <td className="text-right">
@@ -1123,8 +1133,8 @@ export default function POShow() {
                       return (
                         <tr key={item.id}>
                           <td>
-                            <div className="font-mono text-sm">{item.sku.sku.toUpperCase()}</div>
-                            <div className="text-xs text-gray-500">{item.sku.name}</div>
+                            <div className="font-mono text-sm">{poItemCode(item).toUpperCase()}</div>
+                            <div className="text-xs text-gray-500">{poItemName(item)}</div>
                           </td>
                           <td className="text-right">{remaining}</td>
                           <td className="text-right">
@@ -1258,8 +1268,8 @@ export default function POShow() {
                         return (
                           <tr key={item.id}>
                             <td>
-                              <div className="font-mono text-sm">{item.sku.sku.toUpperCase()}</div>
-                              <div className="text-xs text-gray-500">{item.sku.name}</div>
+                              <div className="font-mono text-sm">{poItemCode(item).toUpperCase()}</div>
+                              <div className="text-xs text-gray-500">{poItemName(item)}</div>
                             </td>
                             <td className="text-right">{item.quantityOrdered}</td>
                             <td className="text-right">

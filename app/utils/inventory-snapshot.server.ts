@@ -44,13 +44,13 @@ async function unitCostBySku(): Promise<Map<string, { cost: number; source: "po"
 
   // Latest PO unit cost overrides the fallback (first seen per SKU = most recent).
   const items = await prisma.pOItem.findMany({
-    where: { unitCost: { not: null } },
+    where: { unitCost: { not: null }, skuId: { not: null } },
     select: { skuId: true, unitCost: true, purchaseOrder: { select: { submittedAt: true } } },
     orderBy: { purchaseOrder: { submittedAt: "desc" } },
   });
   const seen = new Set<string>();
   for (const it of items) {
-    if (it.unitCost == null || seen.has(it.skuId)) continue;
+    if (it.unitCost == null || it.skuId == null || seen.has(it.skuId)) continue;
     seen.add(it.skuId);
     out.set(it.skuId, { cost: it.unitCost, source: "po" });
   }

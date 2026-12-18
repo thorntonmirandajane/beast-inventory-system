@@ -29,6 +29,7 @@ export const loader = async ({ request }: LoaderFunctionArgs) => {
           quantityReceived: true,
           notes: true,
           sku: { select: { sku: true, name: true } },
+          customName: true,
           manufacturer: { select: { name: true } },
         },
       },
@@ -50,8 +51,11 @@ export const loader = async ({ request }: LoaderFunctionArgs) => {
       total_units_received: totalReceived,
       total_units_outstanding: totalOrdered - totalReceived,
       items: po.items.map((i) => ({
-        sku: i.sku.sku,
-        product: i.sku.name,
+        // Custom lines carry no SKU. Reported so the totals reconcile, but
+        // flagged, because the Brain treats a sku as something it can look up.
+        sku: i.sku?.sku ?? null,
+        product: i.sku?.name ?? i.customName ?? "",
+        custom: i.sku == null,
         manufacturer: i.manufacturer?.name || null,
         ordered: i.quantityOrdered,
         received: i.quantityReceived,

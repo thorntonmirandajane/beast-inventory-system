@@ -40,17 +40,22 @@ export type PoSupply = {
 // readyToShip = Σ(ready, capped at open); inProduction = onOrder − readyToShip.
 export async function getPoSupplyBySkuId(): Promise<Map<string, PoSupply>> {
   const items = await prisma.pOItem.findMany({
-    where: { purchaseOrder: { status: { in: [...OPEN_PO_STATUSES] } } },
+    // Custom lines (skuId null) are things like tooling or freight. They are
+    // bought, but they never arrive as stock, so they must not appear as
+    // supply against any SKU.
+    where: { skuId: { not: null }, purchaseOrder: { status: { in: [...OPEN_PO_STATUSES] } } },
     include: { purchaseOrder: { select: { id: true, poNumber: true, status: true } } },
   });
 
   const map = new Map<string, PoSupply>();
   for (const it of items) {
+    const skuId = it.skuId;
+    if (!skuId) continue; // narrowed by the query above; keeps TS honest
     const open = Math.max(0, it.quantityOrdered - it.quantityReceived);
     if (open <= 0) continue;
     const ready = Math.max(0, Math.min(it.quantityReadyToShip, open));
     const inProd = open - ready;
-    const cur = map.get(it.skuId) ?? { onOrder: 0, readyToShip: 0, inProduction: 0, lines: [] };
+    const cur = map.get(skuId) ?? { onOrder: 0, readyToShip: 0, inProduction: 0, lines: [] };
     cur.onOrder += open;
     cur.readyToShip += ready;
     cur.inProduction += inProd;
@@ -63,7 +68,7 @@ export async function getPoSupplyBySkuId(): Promise<Map<string, PoSupply>> {
       inProduction: inProd,
       productionNotes: it.notes ?? null,
     });
-    map.set(it.skuId, cur);
+    map.set(skuId, cur);
   }
   return map;
 }

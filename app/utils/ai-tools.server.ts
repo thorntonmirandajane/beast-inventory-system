@@ -860,8 +860,11 @@ async function toolGetPurchaseOrders(input: any) {
       notes: po.notes,
       created_by: `${po.createdBy.firstName} ${po.createdBy.lastName}`,
       items: po.items.map((i) => ({
-        sku: i.sku.sku,
-        name: i.sku.name,
+        // A custom line has no SKU: something bought that is not in the
+        // catalogue, so it never becomes stock.
+        sku: i.sku?.sku ?? null,
+        name: i.sku?.name ?? i.customName ?? "",
+        custom: i.sku == null,
         manufacturer: i.manufacturer?.name ?? null,
         ordered: i.quantityOrdered,
         received: i.quantityReceived,

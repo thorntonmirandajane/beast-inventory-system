@@ -5,6 +5,7 @@ import { requireRole } from "../utils/auth.server";
 import prisma from "../db.server";
 import { addressLines } from "../utils/address";
 import { poStatusLongLabel } from "../utils/po-status";
+import { poItemName } from "../utils/po-item";
 
 export const loader = async ({ request, params }: LoaderFunctionArgs) => {
   const user = await requireRole(request, ["ADMIN"]);
@@ -247,8 +248,11 @@ function PODocument({
           {po.items.map((item: any, index: number) => (
             <tr key={item.id} className="border-b border-gray-200">
               <td className="py-3 text-sm">{index + 1}</td>
-              <td className="py-3 font-mono text-sm">{item.sku.sku.toUpperCase()}</td>
-              <td className="py-3 text-sm">{item.sku.name.toUpperCase()}</td>
+              {/* A custom line has no SKU code. The vendor needs the
+                  description, not an invented code, so the cell is left blank
+                  rather than printing a placeholder. */}
+              <td className="py-3 font-mono text-sm">{item.sku ? item.sku.sku.toUpperCase() : ""}</td>
+              <td className="py-3 text-sm">{poItemName(item).toUpperCase()}</td>
               <td className="py-3 text-sm text-right">{item.quantityOrdered}</td>
               <td className="py-3 text-sm text-right">{item.quantityReceived}</td>
               <td className="py-3 text-sm text-right">

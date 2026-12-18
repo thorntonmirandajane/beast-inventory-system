@@ -223,9 +223,17 @@ model PurchaseOrder {
 }
 
 model POItem {
-  id               String        @id @default(cuid())
-  purchaseOrderId  String
-  skuId            String
+  id              String @id @default(cuid())
+  purchaseOrderId String
+
+  // Null on a custom line: something being bought that is not in the SKU
+  // catalogue (tooling, freight, a one-off part). Those carry `customName`
+  // instead, and are deliberately invisible to everything that reasons about
+  // stock — incoming supply, forecasting, valuation — because they never
+  // become inventory.
+  skuId           String?
+  customName      String?
+
   quantityOrdered  Int
   quantityReceived Int           @default(0)
   // Supplier has finished these and is holding them, not yet received. Entered by
@@ -239,7 +247,7 @@ model POItem {
   manufacturerId   String?
   manufacturer     Manufacturer? @relation(fields: [manufacturerId], references: [id])
   purchaseOrder    PurchaseOrder @relation(fields: [purchaseOrderId], references: [id])
-  sku              Sku           @relation(fields: [skuId], references: [id])
+  sku              Sku?          @relation(fields: [skuId], references: [id])
 
   @@index([purchaseOrderId])
   @@map("po_items")

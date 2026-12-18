@@ -107,7 +107,9 @@ export async function computeProjections() {
     }),
     prisma.inventoryItem.groupBy({ by: ["skuId", "state"], _sum: { quantity: true } }),
     prisma.pOItem.findMany({
-      where: { purchaseOrder: { status: { in: ["SUBMITTED", "PARTIAL", "APPROVED"] } } },
+      // Custom lines carry no SKU and never arrive as stock, so they are not
+      // "on order" against anything.
+      where: { skuId: { not: null }, purchaseOrder: { status: { in: ["SUBMITTED", "PARTIAL", "APPROVED"] } } },
       select: {
         skuId: true,
         quantityOrdered: true,
@@ -195,6 +197,7 @@ export async function computeProjections() {
   }
   const onOrder = new Map<string, number>();
   for (const it of openItems) {
+    if (it.skuId == null) continue;
     if (it.purchaseOrder.children.length > 0) continue;
     onOrder.set(it.skuId, (onOrder.get(it.skuId) ?? 0) + Math.max(0, it.quantityOrdered - it.quantityReceived));
   }
