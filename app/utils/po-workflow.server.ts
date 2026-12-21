@@ -31,10 +31,9 @@ type WorkflowResult = POActionResult;
 /**
  * Tell whoever is set to watch for new POs that one is waiting.
  *
- * Recipients are the active users with `notifyOnPOReview`. If nobody has been
- * ticked yet — which is how every database starts out — this falls back to all
- * active admins, so a PO waiting on approval is never silently unannounced.
- * The person who wrote the PO is left out: they already know.
+ * Who receives it is decided by each person's notification preferences; see
+ * app/utils/notification-types.ts. The person who wrote the PO is left out:
+ * they already know.
  */
 export async function notifyPONeedsApproval(
   po: { id: string; poNumber: string; vendorName: string },
@@ -47,8 +46,6 @@ export async function notifyPONeedsApproval(
     : `${po.poNumber} (${po.vendorName}) was created by ${who} and needs approval before it goes to the vendor.`;
 
   return notifyWatchers({
-    flag: "notifyOnPOReview",
-    fallbackRoles: ["ADMIN"],
     type: "PO_NEEDS_APPROVAL",
     aboutUserId: createdBy.id,
     message,

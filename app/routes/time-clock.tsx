@@ -3,6 +3,7 @@ import { useLoaderData, useActionData, Form, useNavigation, redirect, Link } fro
 import { requireUser, createAuditLog } from "../utils/auth.server";
 import { Layout } from "../components/Layout";
 import prisma from "../db.server";
+import { notifyWatchers } from "../utils/notify.server";
 
 type ClockEventType = "CLOCK_IN" | "CLOCK_OUT" | "BREAK_START" | "BREAK_END";
 
@@ -231,17 +232,18 @@ export const action = async ({ request }: ActionFunctionArgs) => {
 
       // If more than 10 minutes late, create notification
       if (minutesLate > 10) {
-        await prisma.notification.create({
-          data: {
-            type: "LATE_CLOCK_IN",
-            userId: user.id,
-            message: `${user.firstName} ${user.lastName} clocked in ${minutesLate} minutes late (scheduled: ${schedule.startTime}, actual: ${currentTime})`,
-            metadata: JSON.stringify({
-              scheduledTime: schedule.startTime,
-              actualTime: currentTime,
-              minutesLate,
-              clockEventId: event.id,
-            }),
+        // Addressed to whoever wants late clock-ins, rather than dropped on the
+        // shared admin feed. Same people by default, but now it is a setting.
+        await notifyWatchers({
+          type: "LATE_CLOCK_IN",
+          aboutUserId: user.id,
+          includeSelf: false,
+          message: `${user.firstName} ${user.lastName} clocked in ${minutesLate} minutes late (scheduled: ${schedule.startTime}, actual: ${currentTime})`,
+          metadata: {
+            scheduledTime: schedule.startTime,
+            actualTime: currentTime,
+            minutesLate,
+            clockEventId: event.id,
           },
         });
       }

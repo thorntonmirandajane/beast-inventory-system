@@ -1,5 +1,5 @@
 import { Link, useLocation, Form, useFetcher } from "react-router";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import type { AuthUser } from "../utils/auth.server";
 
 interface LayoutProps {
@@ -15,15 +15,71 @@ export function Layout({ user, children }: LayoutProps) {
   // Loaded from a small endpoint rather than threaded through every route's
   // loader. Re-fetched on navigation so approving a PO clears the badge
   // without a refresh.
-  const counts = useFetcher<{ unread: number; posInReview: number; openSpotChecks: number }>();
+  type Counts = {
+    unread: number;
+    posInReview: number;
+    openSpotChecks: number;
+    recent: {
+      id: string;
+      type: string;
+      message: string;
+      isRead: boolean;
+      createdAt: string;
+      link: string | null;
+    }[];
+  };
+  const counts = useFetcher<Counts>();
   const countsLoad = counts.load;
+  const watching = user.role !== "WORKER";
+
+  // Refreshed on navigation and on a timer, so a notification raised while
+  // someone sits on one page still turns up. Thirty seconds is frequent enough
+  // to feel live and cheap enough to be two indexed counts and a small read.
   useEffect(() => {
-    if (user.role === "WORKER") return;
+    if (!watching) return;
     countsLoad("/api/notification-count");
-  }, [user.role, location.pathname, countsLoad]);
+  }, [watching, location.pathname, countsLoad]);
+
+  useEffect(() => {
+    if (!watching) return;
+    const id = setInterval(() => countsLoad("/api/notification-count"), 30_000);
+    return () => clearInterval(id);
+  }, [watching, countsLoad]);
+
   const unread = counts.data?.unread ?? 0;
   const posInReview = counts.data?.posInReview ?? 0;
   const openSpotChecks = counts.data?.openSpotChecks ?? 0;
+  const recent = counts.data?.recent ?? [];
+
+  // Draw the eye when something new arrives. `seen` starts unset so the first
+  // load does not flash: arriving on a page with three unread is not an event.
+  const [bellOpen, setBellOpen] = useState(false);
+  const [flash, setFlash] = useState(false);
+  const seen = useRef<number | null>(null);
+  useEffect(() => {
+    if (counts.data === undefined) return;
+    const previous = seen.current;
+    seen.current = unread;
+    if (previous === null || unread <= previous) return;
+    setFlash(true);
+    const t = setTimeout(() => setFlash(false), 6000);
+    return () => clearTimeout(t);
+  }, [unread, counts.data]);
+
+  // Close the menu on navigation, so following a link does not leave it open
+  // over the next page.
+  useEffect(() => setBellOpen(false), [location.pathname]);
+
+  const markRead = (id: string) =>
+    counts.submit(
+      { intent: "mark-read", notificationId: id },
+      { method: "post", action: "/api/notification-count" },
+    );
+  const markAllRead = () =>
+    counts.submit(
+      { intent: "mark-all-read" },
+      { method: "post", action: "/api/notification-count" },
+    );
 
   const isActive = (path: string) => {
     if (path === "/") {
@@ -38,6 +94,19 @@ export function Layout({ user, children }: LayoutProps) {
 
   return (
     <div className="app-container">
+      {watching && (
+        <NotificationBell
+          unread={unread}
+          recent={recent}
+          open={bellOpen}
+          flash={flash}
+          onToggle={() => setBellOpen((v) => !v)}
+          onClose={() => setBellOpen(false)}
+          onMarkRead={markRead}
+          onMarkAllRead={markAllRead}
+        />
+      )}
+
       {/* Mobile Header */}
       <header className="mobile-header">
         <button
@@ -425,5 +494,166 @@ export function Layout({ user, children }: LayoutProps) {
         {children}
       </main>
     </div>
+  );
+}
+
+/**
+ * The bell, fixed to the top right of every page.
+ *
+ * Fixed rather than part of a header because this app has no desktop top bar —
+ * the nav is the sidebar — and adding one would push every page down. Its
+ * z-index sits above the mobile header, which is fixed at the same corner.
+ */
+function NotificationBell({
+  unread,
+  recent,
+  open,
+  flash,
+  onToggle,
+  onClose,
+  onMarkRead,
+  onMarkAllRead,
+}: {
+  unread: number;
+  recent: {
+    id: string;
+    type: string;
+    message: string;
+    isRead: boolean;
+    createdAt: string;
+    link: string | null;
+  }[];
+  open: boolean;
+  flash: boolean;
+  onToggle: () => void;
+  onClose: () => void;
+  onMarkRead: (id: string) => void;
+  onMarkAllRead: () => void;
+}) {
+  const ago = (iso: string) => {
+    const mins = Math.floor((Date.now() - new Date(iso).getTime()) / 60000);
+    if (mins < 1) return "just now";
+    if (mins < 60) return `${mins}m ago`;
+    const hours = Math.floor(mins / 60);
+    if (hours < 24) return `${hours}h ago`;
+    return `${Math.floor(hours / 24)}d ago`;
+  };
+
+  return (
+    <>
+      {/* Click-away. Rendered only while open so it never swallows a click. */}
+      {open && <div className="fixed inset-0 z-[55]" onClick={onClose} aria-hidden />}
+
+      <div className="fixed top-3 right-4 z-[60]">
+        <button
+          type="button"
+          onClick={onToggle}
+          aria-label={unread > 0 ? `Notifications, ${unread} unread` : "Notifications"}
+          className={`relative p-2 rounded-full bg-white border shadow-sm hover:bg-gray-50 transition-colors ${
+            flash ? "border-red-400 ring-2 ring-red-300" : "border-gray-300"
+          }`}
+        >
+          <svg
+            className={`w-6 h-6 ${unread > 0 ? "text-gray-900" : "text-gray-500"} ${
+              flash ? "animate-bounce" : ""
+            }`}
+            fill="none"
+            viewBox="0 0 24 24"
+            strokeWidth={1.5}
+            stroke="currentColor"
+          >
+            <path
+              strokeLinecap="round"
+              strokeLinejoin="round"
+              d="M14.857 17.082a23.848 23.848 0 005.454-1.31A8.967 8.967 0 0118 9.75v-.7V9A6 6 0 006 9v.75a8.967 8.967 0 01-2.312 6.022c1.733.64 3.56 1.085 5.455 1.31m5.714 0a24.255 24.255 0 01-5.714 0m5.714 0a3 3 0 11-5.714 0"
+            />
+          </svg>
+          {unread > 0 && (
+            <span className="absolute -top-1 -right-1 min-w-[1.25rem] h-5 px-1.5 inline-flex items-center justify-center rounded-full bg-red-500 text-white text-xs font-semibold leading-none">
+              {unread > 99 ? "99+" : unread}
+            </span>
+          )}
+        </button>
+
+        {open && (
+          <div className="absolute right-0 mt-2 w-[22rem] max-w-[calc(100vw-2rem)] bg-white border border-gray-200 rounded-lg shadow-xl overflow-hidden">
+            <div className="flex items-center justify-between px-4 py-2 border-b bg-gray-50">
+              <span className="text-sm font-semibold">
+                Notifications{unread > 0 ? ` (${unread})` : ""}
+              </span>
+              {unread > 0 && (
+                <button
+                  type="button"
+                  onClick={onMarkAllRead}
+                  className="text-xs text-blue-600 hover:underline"
+                >
+                  Mark all read
+                </button>
+              )}
+            </div>
+
+            <div className="max-h-96 overflow-y-auto divide-y">
+              {recent.length === 0 ? (
+                <p className="px-4 py-6 text-sm text-gray-500 text-center">Nothing yet.</p>
+              ) : (
+                recent.map((n) => {
+                  const body = (
+                    <>
+                      <p className={`text-sm ${n.isRead ? "text-gray-600" : "text-gray-900 font-medium"}`}>
+                        {n.message}
+                      </p>
+                      <p className="text-xs text-gray-400 mt-0.5">{ago(n.createdAt)}</p>
+                    </>
+                  );
+                  return (
+                    <div
+                      key={n.id}
+                      className={`px-4 py-3 ${n.isRead ? "bg-white" : "bg-blue-50"}`}
+                    >
+                      {n.link ? (
+                        <Link
+                          to={n.link}
+                          onClick={() => {
+                            if (!n.isRead) onMarkRead(n.id);
+                            onClose();
+                          }}
+                          className="block hover:opacity-80"
+                        >
+                          {body}
+                        </Link>
+                      ) : (
+                        body
+                      )}
+                      {!n.isRead && (
+                        <button
+                          type="button"
+                          onClick={() => onMarkRead(n.id)}
+                          className="mt-1 text-xs text-blue-600 hover:underline"
+                        >
+                          Mark read
+                        </button>
+                      )}
+                    </div>
+                  );
+                })
+              )}
+            </div>
+
+            <div className="border-t bg-gray-50 px-4 py-2 flex items-center justify-between">
+              <Link to="/notifications" onClick={onClose} className="text-sm text-blue-600 hover:underline">
+                See all
+              </Link>
+              <Link
+                to="/notifications?tab=settings"
+                onClick={onClose}
+                className="text-xs text-gray-500 hover:text-gray-700"
+              >
+                Settings
+              </Link>
+            </div>
+          </div>
+        )}
+      </div>
+    </>
   );
 }

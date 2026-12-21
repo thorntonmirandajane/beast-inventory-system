@@ -1,27 +1,27 @@
 // In-app notifications.
 //
 // There is no email or SMS in this app, so a notification is a row that shows
-// up on the Notifications page and as a badge in the sidebar.
+// up in the bell menu, on the Notifications page, and as a sidebar badge.
 //
 // Every notification carries two people:
 //   userId      — who it is ABOUT (the worker who clocked in late, the person
 //                 who wrote the PO). This is what the original clock-in
 //                 notifications have always meant.
-//   recipientId — who it is FOR. Null is the shared admin feed, which is how
-//                 everything behaved before notifications could be addressed.
+//   recipientId — who it is FOR. Null is the legacy shared admin feed; every
+//                 notification raised now is addressed to a person, which is
+//                 what makes per-person preferences possible at all.
+//
+// Who receives what is decided by app/utils/notification-types.ts plus each
+// person's saved preferences. Nothing here hard-codes a role.
 
 import prisma from "../db.server";
-import type { NotificationType, UserRole } from "@prisma/client";
+import type { NotificationType } from "@prisma/client";
+import {
+  NOTIFICATION_TYPE_BY_KEY,
+  prefersNotification,
+} from "./notification-types";
 
 type NotifyArgs = {
-  /** The per-user opt-in column that says who watches for this kind of thing. */
-  flag: "notifyOnPOReview" | "notifyOnSpotCheck";
-  /**
-   * Who to tell when nobody has opted in yet, which is how every database
-   * starts out. Without a fallback the first few weeks of a new notification
-   * would go to nobody and look like it was broken.
-   */
-  fallbackRoles: UserRole[];
   type: NotificationType;
   message: string;
   /** Who the notification is about; also excluded from the recipients. */
@@ -32,34 +32,45 @@ type NotifyArgs = {
 };
 
 /**
- * Notify whoever watches for `flag`.
+ * Work out who currently wants this kind of notification.
+ *
+ * Exported so the settings screen can show "3 people get this" without
+ * duplicating the resolution rules and drifting from them.
+ */
+export async function recipientsFor(type: NotificationType): Promise<string[]> {
+  const spec = NOTIFICATION_TYPE_BY_KEY[type];
+  if (!spec) return [];
+
+  const users = await prisma.user.findMany({
+    where: { isActive: true, role: { in: spec.roles } },
+    select: {
+      id: true,
+      role: true,
+      notificationPreferences: { where: { type }, select: { enabled: true } },
+    },
+  });
+
+  return users
+    .filter((u) => prefersNotification(spec, u.role, u.notificationPreferences[0]?.enabled))
+    .map((u) => u.id);
+}
+
+/**
+ * Raise a notification for everyone who wants this type.
  *
  * Returns how many people were told, so a caller can say "nobody is set up to
  * be notified" rather than silently appear to have worked.
  */
 export async function notifyWatchers(args: NotifyArgs): Promise<number> {
-  const watchers = await prisma.user.findMany({
-    where: { isActive: true, [args.flag]: true },
-    select: { id: true },
-  });
-
-  const recipients = watchers.length
-    ? watchers
-    : await prisma.user.findMany({
-        where: { isActive: true, role: { in: args.fallbackRoles } },
-        select: { id: true },
-      });
-
-  const targets = args.includeSelf
-    ? recipients
-    : recipients.filter((r) => r.id !== args.aboutUserId);
+  const ids = await recipientsFor(args.type);
+  const targets = args.includeSelf ? ids : ids.filter((id) => id !== args.aboutUserId);
   if (targets.length === 0) return 0;
 
   await prisma.notification.createMany({
-    data: targets.map((t) => ({
+    data: targets.map((id) => ({
       type: args.type,
       userId: args.aboutUserId,
-      recipientId: t.id,
+      recipientId: id,
       message: args.message,
       metadata: args.metadata ? JSON.stringify(args.metadata) : null,
     })),
@@ -89,3 +100,13 @@ export async function clearNotificationsFor(
     data: { isRead: true },
   });
 }
+
+/**
+ * What one person can see: anything addressed to them, plus the legacy shared
+ * feed for admins. Managers do not get the shared feed — it carries clock-in
+ * detail about other staff that predates addressed notifications.
+ */
+export const visibleToUser = (user: { id: string; role: string }) =>
+  user.role === "ADMIN"
+    ? { OR: [{ recipientId: null }, { recipientId: user.id }] }
+    : { recipientId: user.id };

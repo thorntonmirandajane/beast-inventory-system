@@ -32,6 +32,17 @@ body {
   @apply flex-1 p-6;
 }
 
+/* Keep the top-right corner clear for the notification bell, which is fixed
+   there. Without this it lands on top of the action buttons that most page
+   headers put in the same corner ("+ New PO", "Save Changes").
+   On mobile the bell sits inside the mobile header instead, which is already
+   accounted for by the pt-20 below. */
+@media (min-width: 769px) {
+  .main-content {
+    @apply pr-20;
+  }
+}
+
 /* Sidebar */
 .sidebar {
   @apply fixed left-0 top-0 h-full w-64 bg-gray-900 text-white flex flex-col z-40;

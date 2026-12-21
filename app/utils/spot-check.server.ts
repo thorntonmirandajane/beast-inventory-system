@@ -13,11 +13,8 @@ type Actor = { id: string; firstName: string; lastName: string };
 export type SpotCheckResult = { error?: string; success?: boolean; message?: string };
 
 /**
- * Raise a request for one or more SKUs to be counted, and tell whoever watches
- * for them.
- *
- * Falls back to admins and managers when nobody has opted in, since the Spot
- * Check page itself is open to both roles.
+ * Raise a request for one or more SKUs to be counted, and tell whoever wants
+ * that notification — see app/utils/notification-types.ts.
  */
 export async function createSpotCheckRequest(
   skuIds: string[],
@@ -52,8 +49,6 @@ export async function createSpotCheckRequest(
   const listed = skus.length <= 5 ? names : `${skus.slice(0, 5).map((s) => s.sku).join(", ")} and ${skus.length - 5} more`;
 
   const notified = await notifyWatchers({
-    flag: "notifyOnSpotCheck",
-    fallbackRoles: ["ADMIN", "MANAGER"],
     type: "SPOT_CHECK_REQUEST",
     aboutUserId: user.id,
     message:
@@ -73,7 +68,7 @@ export async function createSpotCheckRequest(
       `Spot check requested for ${skus.length} SKU${skus.length === 1 ? "" : "s"}.` +
       (notified > 0
         ? ` ${notified} ${notified === 1 ? "person has" : "people have"} been notified.`
-        : " Nobody is set to be notified, so tell them yourself — tick “Notify about spot checks” on the Users page."),
+        : " Nobody is set to receive spot check notifications, so tell them yourself — turn it on under Notifications › Settings."),
   };
 }
 
