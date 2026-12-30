@@ -4,7 +4,6 @@ import { useEffect, useRef, useState } from "react";
 import { requireRole } from "../utils/auth.server";
 import prisma from "../db.server";
 import { addressLines } from "../utils/address";
-import { poStatusLongLabel } from "../utils/po-status";
 import { poItemName } from "../utils/po-item";
 
 export const loader = async ({ request, params }: LoaderFunctionArgs) => {
@@ -132,8 +131,11 @@ function PODocument({
       {/* Header */}
       <div className="flex justify-between items-start mb-8 pb-4 border-b-2 border-gray-800">
         <div>
-          <h1 className="text-3xl font-bold tracking-wider">BEAST</h1>
-          <p className="text-sm text-gray-600">INVENTORY MANAGEMENT SYSTEM</p>
+          <img
+            src="/beast-archery-logo-black.png"
+            alt="Beast Archery"
+            style={{ height: "56px", width: "auto" }}
+          />
         </div>
         <div className="text-right">
           <h2 className="text-2xl font-bold">PURCHASE ORDER</h2>
@@ -166,26 +168,19 @@ function PODocument({
         <div>
           <h3 className="text-sm font-semibold text-gray-500 mb-1">SHIP TO</h3>
           {po.shipToLocation ? (
-            <>
-              <p className="text-lg font-semibold">{po.shipToLocation.name.toUpperCase()}</p>
-              {addressLines(po.shipToLocation).map((line: string, i: number) => (
-                <p key={i} className="text-sm text-gray-700 leading-snug">
-                  {line}
-                </p>
-              ))}
-            </>
+            addressLines(po.shipToLocation).map((line: string, i: number) => (
+              <p key={i} className="text-sm text-gray-700 leading-snug">
+                {line}
+              </p>
+            ))
           ) : (
             <p className="text-sm text-gray-400">—</p>
           )}
         </div>
       </div>
 
-      {/* Dates + status */}
-      <div className="grid grid-cols-4 gap-4 mb-8 p-4 bg-gray-50 rounded">
-        <div>
-          <h3 className="text-xs font-semibold text-gray-500 mb-1">STATUS</h3>
-          <p className="font-medium">{poStatusLongLabel(po.status)}</p>
-        </div>
+      {/* Dates */}
+      <div className="grid grid-cols-3 gap-4 mb-8 p-4 bg-gray-50 rounded">
         <div>
           <h3 className="text-xs font-semibold text-gray-500 mb-1">ORDER DATE</h3>
           <p className="font-medium">
