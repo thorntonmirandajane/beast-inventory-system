@@ -230,45 +230,59 @@ function PODocument({
         </p>
       </div>
 
-      {/* Items Table. Every cell carries horizontal padding so the columns
-          never run together (without it, the right-aligned numeric headers
-          collide into one another). The SKU is kept on a single line so it
-          always prints in full, and the numbers use tabular figures so they
-          line up cleanly down each column. */}
-      <table className="w-full mb-8">
+      {/* Items Table. Fixed column widths (table-fixed + colgroup) keep the
+          layout stable no matter how long a description is or how many lines
+          the PO has: the SKU and description wrap inside their own columns
+          instead of stretching the table or colliding, every cell has
+          horizontal padding so columns never run together, and the numbers use
+          tabular figures so they line up down each column. Rows avoid breaking
+          across printed pages. Slightly tighter type than a one-line PO so a
+          long end-of-year order still reads cleanly. */}
+      <table className="w-full table-fixed mb-8">
+        <colgroup>
+          <col style={{ width: anyPriced ? "4%" : "5%" }} />
+          <col style={{ width: anyPriced ? "17%" : "22%" }} />
+          <col style={{ width: anyPriced ? "31%" : "46%" }} />
+          <col style={{ width: "9%" }} />
+          <col style={{ width: "9%" }} />
+          <col style={{ width: "9%" }} />
+          {anyPriced && <col style={{ width: "10%" }} />}
+          {anyPriced && <col style={{ width: "11%" }} />}
+        </colgroup>
         <thead>
           <tr className="border-b-2 border-gray-800">
-            <th className="text-left py-2 pl-0 pr-3 text-sm font-semibold">#</th>
-            <th className="text-left py-2 px-3 text-sm font-semibold whitespace-nowrap">SKU</th>
-            <th className="text-left py-2 px-3 text-sm font-semibold">DESCRIPTION</th>
-            <th className="text-right py-2 px-3 text-sm font-semibold whitespace-nowrap">ORDERED</th>
-            <th className="text-right py-2 px-3 text-sm font-semibold whitespace-nowrap">RECEIVED</th>
-            <th className="text-right py-2 px-3 text-sm font-semibold whitespace-nowrap">PENDING</th>
-            {anyPriced && <th className="text-right py-2 px-3 text-sm font-semibold whitespace-nowrap">UNIT PRICE</th>}
-            {anyPriced && <th className="text-right py-2 pl-3 pr-0 text-sm font-semibold whitespace-nowrap">LINE TOTAL</th>}
+            <th className="text-left py-2 pl-0 pr-3 text-xs font-semibold tracking-wide">#</th>
+            <th className="text-left py-2 px-3 text-xs font-semibold tracking-wide">SKU</th>
+            <th className="text-left py-2 px-3 text-xs font-semibold tracking-wide">DESCRIPTION</th>
+            <th className="text-right py-2 px-3 text-xs font-semibold tracking-wide whitespace-nowrap">ORDERED</th>
+            <th className="text-right py-2 px-3 text-xs font-semibold tracking-wide whitespace-nowrap">RECEIVED</th>
+            <th className="text-right py-2 px-3 text-xs font-semibold tracking-wide whitespace-nowrap">PENDING</th>
+            {anyPriced && <th className="text-right py-2 px-3 text-xs font-semibold tracking-wide">UNIT PRICE</th>}
+            {anyPriced && <th className="text-right py-2 pl-3 pr-0 text-xs font-semibold tracking-wide">LINE TOTAL</th>}
           </tr>
         </thead>
         <tbody>
           {po.items.map((item: any, index: number) => (
-            <tr key={item.id} className="border-b border-gray-200 align-top">
-              <td className="py-3 pl-0 pr-3 text-sm">{index + 1}</td>
+            <tr key={item.id} className="border-b border-gray-200 align-top break-inside-avoid">
+              <td className="py-2 pl-0 pr-3 text-sm">{index + 1}</td>
               {/* A custom line has no SKU code. The vendor needs the
                   description, not an invented code, so the cell is left blank
-                  rather than printing a placeholder. */}
-              <td className="py-3 px-3 font-mono text-sm whitespace-nowrap">{item.sku ? item.sku.sku.toUpperCase() : ""}</td>
-              <td className="py-3 px-3 text-sm">{poItemName(item).toUpperCase()}</td>
-              <td className="py-3 px-3 text-sm text-right whitespace-nowrap tabular-nums">{item.quantityOrdered}</td>
-              <td className="py-3 px-3 text-sm text-right whitespace-nowrap tabular-nums">{item.quantityReceived}</td>
-              <td className="py-3 px-3 text-sm text-right whitespace-nowrap tabular-nums">
+                  rather than printing a placeholder. break-words keeps even a
+                  very long SKU fully visible inside its column. */}
+              <td className="py-2 px-3 font-mono text-sm break-words">{item.sku ? item.sku.sku.toUpperCase() : ""}</td>
+              <td className="py-2 px-3 text-sm break-words leading-snug">{poItemName(item).toUpperCase()}</td>
+              <td className="py-2 px-3 text-sm text-right whitespace-nowrap tabular-nums">{item.quantityOrdered}</td>
+              <td className="py-2 px-3 text-sm text-right whitespace-nowrap tabular-nums">{item.quantityReceived}</td>
+              <td className="py-2 px-3 text-sm text-right whitespace-nowrap tabular-nums">
                 {item.quantityOrdered - item.quantityReceived}
               </td>
               {anyPriced && (
-                <td className="py-3 px-3 text-sm text-right whitespace-nowrap tabular-nums">
+                <td className="py-2 px-3 text-sm text-right whitespace-nowrap tabular-nums">
                   {item.unitCost != null ? money(item.unitCost) : "—"}
                 </td>
               )}
               {anyPriced && (
-                <td className="py-3 pl-3 pr-0 text-sm text-right whitespace-nowrap tabular-nums">
+                <td className="py-2 pl-3 pr-0 text-sm text-right whitespace-nowrap tabular-nums">
                   {item.unitCost != null ? money(item.unitCost * item.quantityOrdered) : "—"}
                 </td>
               )}
@@ -277,14 +291,14 @@ function PODocument({
         </tbody>
         <tfoot>
           <tr className="border-t-2 border-gray-800 font-semibold">
-            <td colSpan={3} className="py-3 pl-0 pr-3 text-sm">
+            <td colSpan={3} className="py-2 pl-0 pr-3 text-sm">
               TOTAL
             </td>
-            <td className="py-3 px-3 text-sm text-right whitespace-nowrap tabular-nums">{totalOrdered}</td>
-            <td className="py-3 px-3 text-sm text-right whitespace-nowrap tabular-nums">{totalReceived}</td>
-            <td className="py-3 px-3 text-sm text-right whitespace-nowrap tabular-nums">{totalOrdered - totalReceived}</td>
-            {anyPriced && <td className="py-3 px-3 text-sm text-right"></td>}
-            {anyPriced && <td className="py-3 pl-3 pr-0 text-sm text-right whitespace-nowrap tabular-nums">{money(subtotal)}</td>}
+            <td className="py-2 px-3 text-sm text-right whitespace-nowrap tabular-nums">{totalOrdered}</td>
+            <td className="py-2 px-3 text-sm text-right whitespace-nowrap tabular-nums">{totalReceived}</td>
+            <td className="py-2 px-3 text-sm text-right whitespace-nowrap tabular-nums">{totalOrdered - totalReceived}</td>
+            {anyPriced && <td className="py-2 px-3 text-sm text-right"></td>}
+            {anyPriced && <td className="py-2 pl-3 pr-0 text-sm text-right whitespace-nowrap tabular-nums">{money(subtotal)}</td>}
           </tr>
         </tfoot>
       </table>
