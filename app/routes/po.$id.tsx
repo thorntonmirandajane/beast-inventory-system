@@ -121,6 +121,16 @@ export const action = async ({ request, params }: ActionFunctionArgs) => {
           // place — carry both addresses down so the child's PDF prints them.
           vendorId: parent.vendorId,
           shipToLocationId: parent.shipToLocationId,
+          // Inherit the parent's stage so a split of an already-approved/sent PO
+          // doesn't drop back into review. (A fresh child has no receipts, so a
+          // PARTIAL parent yields a SUBMITTED child.) Carry down the review and
+          // sent-to-vendor sign-offs too, since the child is part of the same
+          // already-approved, already-placed order.
+          status: parent.status === "PARTIAL" ? "SUBMITTED" : parent.status,
+          reviewApprovedById: parent.reviewApprovedById,
+          reviewApprovedAt: parent.reviewApprovedAt,
+          sentToVendorById: parent.sentToVendorById,
+          sentToVendorAt: parent.sentToVendorAt,
           estimatedArrival: parent.estimatedArrival,
           parentPOId: parent.id,
           notes: childNotes,
@@ -226,6 +236,12 @@ export const action = async ({ request, params }: ActionFunctionArgs) => {
           estimatedArrival: parent.estimatedArrival,
           parentPOId: parent.id,
           status: "IN_ROUTE",
+          // Carry down review + sent sign-offs — the child is part of the same
+          // already-approved, already-placed order, not a new PO to review.
+          reviewApprovedById: parent.reviewApprovedById,
+          reviewApprovedAt: parent.reviewApprovedAt,
+          sentToVendorById: parent.sentToVendorById,
+          sentToVendorAt: parent.sentToVendorAt,
           trackingNumber,
           carrier,
           createdById: user.id,
