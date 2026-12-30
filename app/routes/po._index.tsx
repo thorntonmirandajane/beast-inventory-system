@@ -1239,7 +1239,7 @@ export default function PurchaseOrders() {
                             </button>
                           </Form>
                         )}
-                        {po.status === "SUBMITTED" && totalOrdered > 0 && (
+                        {["SUBMITTED", "PARTIAL"].includes(po.status) && totalOrdered > 0 && (
                           <Link
                             to={`/po/${po.id}?inroute=1`}
                             onClick={(e) => e.stopPropagation()}
@@ -1248,7 +1248,7 @@ export default function PurchaseOrders() {
                             🚚 In Route
                           </Link>
                         )}
-                        {po.status === "SUBMITTED" && totalOrdered > 0 && (
+                        {["SUBMITTED", "IN_ROUTE", "PARTIAL"].includes(po.status) && totalOrdered > 0 && (
                           <Link
                             to={`/po/${po.id}?split=1`}
                             onClick={(e) => e.stopPropagation()}
@@ -1257,7 +1257,7 @@ export default function PurchaseOrders() {
                             ↳ Split
                           </Link>
                         )}
-                        {(po.status === "SUBMITTED" || po.status === "IN_ROUTE") && totalOrdered > 0 && (
+                        {["SUBMITTED", "IN_ROUTE", "PARTIAL"].includes(po.status) && totalOrdered > 0 && (
                           <Link
                             to={`/po/${po.id}?receive=1`}
                             onClick={(e) => e.stopPropagation()}

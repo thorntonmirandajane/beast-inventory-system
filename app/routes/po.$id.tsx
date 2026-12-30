@@ -483,9 +483,11 @@ export default function POShow() {
 
   const [searchParams, setSearchParams] = useSearchParams();
   const canEdit = po.status === "SUBMITTED";
-  const canReceive = po.status === "SUBMITTED" || po.status === "IN_ROUTE";
-  const canSplit = po.status === "SUBMITTED" && po.items.some((i) => i.quantityOrdered > 0);
-  const canRoute = po.status === "SUBMITTED" && po.items.some((i) => i.quantityOrdered - i.quantityReceived > 0);
+  const canReceive = ["SUBMITTED", "IN_ROUTE", "PARTIAL"].includes(po.status);
+  // Split is allowed for any still-open PO (server blocks only received/approved/
+  // cancelled), so multi-shipment splitting still works after a PO is in route.
+  const canSplit = ["SUBMITTED", "IN_ROUTE", "PARTIAL"].includes(po.status) && po.items.some((i) => i.quantityOrdered > 0);
+  const canRoute = ["SUBMITTED", "PARTIAL"].includes(po.status) && po.items.some((i) => i.quantityOrdered - i.quantityReceived > 0);
 
   const initiallyOpenReceive = canReceive && searchParams.get("receive") === "1";
   const initiallyOpenSplit = canSplit && searchParams.get("split") === "1";
