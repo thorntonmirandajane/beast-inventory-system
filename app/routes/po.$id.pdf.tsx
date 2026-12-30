@@ -230,41 +230,45 @@ function PODocument({
         </p>
       </div>
 
-      {/* Items Table */}
+      {/* Items Table. Every cell carries horizontal padding so the columns
+          never run together (without it, the right-aligned numeric headers
+          collide into one another). The SKU is kept on a single line so it
+          always prints in full, and the numbers use tabular figures so they
+          line up cleanly down each column. */}
       <table className="w-full mb-8">
         <thead>
           <tr className="border-b-2 border-gray-800">
-            <th className="text-left py-2 text-sm font-semibold">#</th>
-            <th className="text-left py-2 text-sm font-semibold">SKU</th>
-            <th className="text-left py-2 text-sm font-semibold">DESCRIPTION</th>
-            <th className="text-right py-2 text-sm font-semibold">ORDERED</th>
-            <th className="text-right py-2 text-sm font-semibold">RECEIVED</th>
-            <th className="text-right py-2 text-sm font-semibold">PENDING</th>
-            {anyPriced && <th className="text-right py-2 text-sm font-semibold">UNIT PRICE</th>}
-            {anyPriced && <th className="text-right py-2 text-sm font-semibold">LINE TOTAL</th>}
+            <th className="text-left py-2 pl-0 pr-3 text-sm font-semibold">#</th>
+            <th className="text-left py-2 px-3 text-sm font-semibold whitespace-nowrap">SKU</th>
+            <th className="text-left py-2 px-3 text-sm font-semibold">DESCRIPTION</th>
+            <th className="text-right py-2 px-3 text-sm font-semibold whitespace-nowrap">ORDERED</th>
+            <th className="text-right py-2 px-3 text-sm font-semibold whitespace-nowrap">RECEIVED</th>
+            <th className="text-right py-2 px-3 text-sm font-semibold whitespace-nowrap">PENDING</th>
+            {anyPriced && <th className="text-right py-2 px-3 text-sm font-semibold whitespace-nowrap">UNIT PRICE</th>}
+            {anyPriced && <th className="text-right py-2 pl-3 pr-0 text-sm font-semibold whitespace-nowrap">LINE TOTAL</th>}
           </tr>
         </thead>
         <tbody>
           {po.items.map((item: any, index: number) => (
-            <tr key={item.id} className="border-b border-gray-200">
-              <td className="py-3 text-sm">{index + 1}</td>
+            <tr key={item.id} className="border-b border-gray-200 align-top">
+              <td className="py-3 pl-0 pr-3 text-sm">{index + 1}</td>
               {/* A custom line has no SKU code. The vendor needs the
                   description, not an invented code, so the cell is left blank
                   rather than printing a placeholder. */}
-              <td className="py-3 font-mono text-sm">{item.sku ? item.sku.sku.toUpperCase() : ""}</td>
-              <td className="py-3 text-sm">{poItemName(item).toUpperCase()}</td>
-              <td className="py-3 text-sm text-right">{item.quantityOrdered}</td>
-              <td className="py-3 text-sm text-right">{item.quantityReceived}</td>
-              <td className="py-3 text-sm text-right">
+              <td className="py-3 px-3 font-mono text-sm whitespace-nowrap">{item.sku ? item.sku.sku.toUpperCase() : ""}</td>
+              <td className="py-3 px-3 text-sm">{poItemName(item).toUpperCase()}</td>
+              <td className="py-3 px-3 text-sm text-right whitespace-nowrap tabular-nums">{item.quantityOrdered}</td>
+              <td className="py-3 px-3 text-sm text-right whitespace-nowrap tabular-nums">{item.quantityReceived}</td>
+              <td className="py-3 px-3 text-sm text-right whitespace-nowrap tabular-nums">
                 {item.quantityOrdered - item.quantityReceived}
               </td>
               {anyPriced && (
-                <td className="py-3 text-sm text-right">
+                <td className="py-3 px-3 text-sm text-right whitespace-nowrap tabular-nums">
                   {item.unitCost != null ? money(item.unitCost) : "—"}
                 </td>
               )}
               {anyPriced && (
-                <td className="py-3 text-sm text-right">
+                <td className="py-3 pl-3 pr-0 text-sm text-right whitespace-nowrap tabular-nums">
                   {item.unitCost != null ? money(item.unitCost * item.quantityOrdered) : "—"}
                 </td>
               )}
@@ -273,14 +277,14 @@ function PODocument({
         </tbody>
         <tfoot>
           <tr className="border-t-2 border-gray-800 font-semibold">
-            <td colSpan={3} className="py-3 text-sm">
+            <td colSpan={3} className="py-3 pl-0 pr-3 text-sm">
               TOTAL
             </td>
-            <td className="py-3 text-sm text-right">{totalOrdered}</td>
-            <td className="py-3 text-sm text-right">{totalReceived}</td>
-            <td className="py-3 text-sm text-right">{totalOrdered - totalReceived}</td>
-            {anyPriced && <td className="py-3 text-sm text-right"></td>}
-            {anyPriced && <td className="py-3 text-sm text-right">{money(subtotal)}</td>}
+            <td className="py-3 px-3 text-sm text-right whitespace-nowrap tabular-nums">{totalOrdered}</td>
+            <td className="py-3 px-3 text-sm text-right whitespace-nowrap tabular-nums">{totalReceived}</td>
+            <td className="py-3 px-3 text-sm text-right whitespace-nowrap tabular-nums">{totalOrdered - totalReceived}</td>
+            {anyPriced && <td className="py-3 px-3 text-sm text-right"></td>}
+            {anyPriced && <td className="py-3 pl-3 pr-0 text-sm text-right whitespace-nowrap tabular-nums">{money(subtotal)}</td>}
           </tr>
         </tfoot>
       </table>
