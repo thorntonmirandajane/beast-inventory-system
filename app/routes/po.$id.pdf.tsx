@@ -81,7 +81,11 @@ export default function POPdf() {
             margin: 0.5in;
           }
 
+          /* The app's page background is gray-50, which printed as a tinted
+             panel inside the sheet's white margins. Paper is white. */
+          html,
           body {
+            background: #ffffff;
             margin: 0;
             padding: 0;
             -webkit-print-color-adjust: exact;
